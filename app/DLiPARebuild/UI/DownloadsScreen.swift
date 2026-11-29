@@ -8,6 +8,7 @@ import UIKit
 /// wrapping it in one swallowed the swipe gesture, so swipe-to-delete only worked
 /// once the list had reloaded from disk and the rows were no longer buttons.
 struct DownloadsScreen: View {
+    @Environment(\.appLocalization) private var localization
     @State private var files: [URL] = []
     @State private var shareURL: URL?
     @State private var sheetTarget: SheetTarget?
@@ -19,33 +20,36 @@ struct DownloadsScreen: View {
             Group {
                 if files.isEmpty && manager.activeJobs.isEmpty {
                     EmptyStateView(
-                        title: "No Downloads",
+                        title: localization.text("downloads_empty"),
                         systemImage: "arrow.down.app",
-                        detail: "Finished downloads land here and can be installed or shared."
+                        detail: localization.text("downloads_empty_hint")
                     )
                 } else {
                     List {
-                        ForEach(manager.activeJobs) { job in
-                            DownloadJobRow(job: job)
-                                .contentShape(Rectangle())
-                                .onTapGesture { sheetTarget = .job(job) }
-                        }
-
-                        ForEach(files, id: \.self) { file in
-                            FinishedRow(file: file)
-                                .contentShape(Rectangle())
-                                .onTapGesture { sheetTarget = .file(file) }
-                        }
-                        .onDelete { offsets in
-                            for index in offsets {
-                                delete(files[index])
+                        ForEach(accountGroups, id: \.name) { group in
+                            Section(group.title(in: localization)) {
+                                ForEach(group.jobs) { job in
+                                    DownloadJobRow(job: job)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { sheetTarget = .job(job) }
+                                }
+                                ForEach(group.files, id: \.self) { file in
+                                    FinishedRow(file: file)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture { sheetTarget = .file(file) }
+                                }
+                                .onDelete { offsets in
+                                    for index in offsets {
+                                        delete(group.files[index])
+                                    }
+                                    reload()
+                                }
                             }
-                            reload()
                         }
                     }
                 }
             }
-            .navigationTitle("Downloads")
+            .navigationTitle(localization.text("downloads_title"))
             .onReceive(NotificationCenter.default.publisher(for: .downloadFinished)) { _ in
                 reload()
             }
@@ -62,18 +66,18 @@ struct DownloadsScreen: View {
                     // showing under the subtitle.
                     return ActionSheet(title: Text(item.title + "\n" + item.subtitle),
                                        buttons: [
-                                        .default(Text("Install")) { installOverHTTPS(url) },
-                                        .default(Text("Share")) { shareURL = url },
-                                        .cancel()
+                                        .default(Text(localization.text("alert_install"))) { installOverHTTPS(url) },
+                                        .default(Text(localization.text("alert_share"))) { shareURL = url },
+                                        .cancel(Text(localization.text("common_cancel")))
                                        ])
                 case .job(let job):
                     return ActionSheet(title: Text(job.appName + "\n" + job.bundleID),
                                        buttons: [
                                         job.isPaused
-                                            ? .default(Text("Resume")) { job.resume() }
-                                            : .default(Text("Pause")) { job.pause() },
-                                        .destructive(Text("Cancel download")) { manager.cancel(job) },
-                                        .cancel()
+                                            ? .default(Text(localization.text("downloads_resume"))) { job.resume() }
+                                            : .default(Text(localization.text("downloads_pause"))) { job.pause() },
+                                        .destructive(Text(localization.text("downloads_cancel"))) { manager.cancel(job) },
+                                        .cancel(Text(localization.text("common_cancel")))
                                        ])
                 }
             }
@@ -91,6 +95,46 @@ struct DownloadsScreen: View {
 
     private func reload() {
         files = AppSession.downloadedFiles()
+    }
+
+    /// Runs jobs and finished files grouped by the account that started them.
+    /// Finished files carry the account in their sidecar; older sidecars without
+    /// one fall under "Other" rather than being dropped.
+    private var accountGroups: [DownloadGroup] {
+        var groups: [String: DownloadGroup] = [:]
+
+        func group(_ name: String) -> DownloadGroup {
+            if let existing = groups[name] { return existing }
+            let created = DownloadGroup(name: name)
+            groups[name] = created
+            return created
+        }
+
+        for job in manager.activeJobs {
+            group(job.accountLabel).jobs.append(job)
+        }
+        for file in files {
+            let account = DownloadMetadataStore.read(for: file)?.account ?? "Other"
+            group(account).files.append(file)
+        }
+
+        return groups.values.sorted { $0.name < $1.name }
+    }
+}
+
+private final class DownloadGroup {
+    let name: String
+    var jobs: [DownloadJob] = []
+    var files: [URL] = []
+
+    init(name: String) { self.name = name }
+
+    func title(in localization: AppLocalization) -> String {
+        switch name {
+        case "Other": return localization.text("downloads_other")
+        case "Unknown account": return localization.text("downloads_unknown_account")
+        default: return name
+        }
     }
 }
 
@@ -127,6 +171,7 @@ private struct DownloadTarget {
 /// A download still running: icon, name, bundle id, version, size, progress.
 private struct DownloadJobRow: View {
     @ObservedObject var job: DownloadJob
+    @Environment(\.appLocalization) private var localization
 
     var body: some View {
         HStack(spacing: 12) {
@@ -151,7 +196,7 @@ private struct DownloadJobRow: View {
                         .progressViewStyle(.linear)
                 }
 
-                Text(job.statusText)
+                Text(job.statusText(in: localization))
                     .font(.caption2)
                     .foregroundColor(.secondary)
                     .lineLimit(1)

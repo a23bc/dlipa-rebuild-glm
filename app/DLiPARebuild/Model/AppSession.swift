@@ -18,7 +18,13 @@ final class AppSession: ObservableObject {
     @Published private(set) var activeID: String?
 
     @Published var busy = false
-    @Published var status = ""
+    enum SignInStatus: String {
+        case preparing = "accounts_preparing_session"
+        case handshake = "accounts_running_handshake"
+        case signingIn = "accounts_signing_in"
+    }
+
+    @Published private(set) var signInStatus: SignInStatus?
 
     private let client = AppStoreClient()
     private var signer: SAPSigner?
@@ -108,8 +114,11 @@ final class AppSession: ObservableObject {
     /// code appended, reusing the signer so the SAP session survives.
     func signIn(email: String, password: String, authCode: String? = nil) async throws {
         busy = true
-        status = "Preparing the SAP session..."
-        defer { busy = false }
+        signInStatus = .preparing
+        defer {
+            busy = false
+            signInStatus = nil
+        }
 
         // Drop the previous account's cookies here, where a sign-in actually
         // begins. beginNewSignIn runs when the sheet opens, and clearing there
@@ -134,7 +143,7 @@ final class AppSession: ObservableObject {
         // later attempt took the "bag is already here" branch and failed the
         // guard below.
         if signer == nil {
-            status = "Running the SAP handshake..."
+            signInStatus = .handshake
             do {
                 _ = try await ensureSigner(bag)
             } catch {
@@ -151,7 +160,7 @@ final class AppSession: ObservableObject {
             throw StoreError.noBagEndpoint
         }
 
-        status = "Signing in..."
+        signInStatus = .signingIn
         AppLog.info("authenticate: posting to " + endpoint, .auth)
         // The signature is computed inside this call and it is the first time
         // the guest runs since the handshake. Log around it so a crash here
@@ -176,7 +185,6 @@ final class AppSession: ObservableObject {
         // store retires this session's token (see signInAgain). It is never used
         // for anything else, and it goes away with the account.
         Keychain.save(password, for: result.email)
-        status = ""
         // The two values that decide whether a download is addressed to the right
         // store: the account's own storefront and the pod that minted the token. If
         // the second account inherits either from the first, this line says so.
@@ -724,9 +732,7 @@ func diagnosticKBSync() async -> String {
     /// No engine: buyProduct is a plain request, which is why this can answer in
     /// seconds instead of the minutes an ent/download costs.
     func acquireLicence(for app: StoreApp) async -> String {
-        let outcome = await acquireLicenceResult(for: app)
-
-        return outcome.ok ? "Licence acquired" : outcome.message
+        await acquireLicenceResult(for: app).message
     }
 
     /// The same call with the verdict split from the wording, for callers that
@@ -741,25 +747,29 @@ func diagnosticKBSync() async -> String {
                                             bag: bag,
                                             signer: signer)
 
-            return (true, "Licence acquired")
+            return (true, AppLocalization.current.text("search_licence_acquired"))
         } catch {
+            let localization = AppLocalization.current
+            let failure = localization.text("common_failed")
             // The store reports four things through one failureType value, and
             // the client has already folded the raw codes into these names.
             guard let store = error as? StoreError,
                   case .failureType(let code, let message) = store else {
-                return (false, "Failed: " + error.localizedDescription)
+                return (false, "\(failure): \(error.localizedDescription)")
             }
 
+            let title: String
             switch code {
             case "licence-session-expired":
-                return (false, "Sign in again: " + message)
+                title = localization.text("ap_resignin")
             case "licence-subscription":
-                return (false, "Subscription required: " + message)
+                title = localization.text("ap_subscription_required")
             case "licence-unavailable":
-                return (false, "Temporarily unavailable")
+                return (false, localization.text("ap_item_temporarily_unavailable"))
             default:
-                return (false, "Failed (" + code + "): " + message)
+                title = "\(failure) (\(code))"
             }
+            return (false, message.isEmpty ? title : "\(title): \(message)")
         }
     }
 

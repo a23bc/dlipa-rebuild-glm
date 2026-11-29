@@ -55,6 +55,7 @@ private enum SearchSheet: Identifiable {
 /// Search, and the menu every result opens.
 struct SearchScreen: View {
     @StateObject private var model = SearchModel()
+    @Environment(\.appLocalization) private var localization
 
     /// The result whose action sheet is open.
     @State private var actionTarget: StoreApp?
@@ -67,23 +68,22 @@ struct SearchScreen: View {
             // the environment; a view cannot see the isSearching value of the
             // .searchable modifier it applies itself.
             SearchBody(model: model) { app in actionTarget = app }
-                .navigationTitle("Search")
-                .searchable(text: $model.term, prompt: "App, Bundle ID, Link")
+                .navigationTitle(localization.text("search_title"))
+                .searchable(text: $model.term, prompt: Text(localization.text("search_placeholder")))
                 .onSubmit(of: .search) { Task { await model.run() } }
                 .onChange(of: model.term) { value in
                     // A cleared field goes back to the empty state instead of
                     // leaving the last results on screen.
                     if value.isEmpty { model.clear() }
                 }
-                .overlay {
-                    // One card for both jobs: searching and taking a licence are
-                    // the same shape of wait, and a second style would only make
-                    // the screen noisier.
-                    if let working = model.workingStatus {
-                        WorkingCard(text: working, done: model.workingDone)
-                    } else if model.busy {
-                        WorkingCard(text: model.status.isEmpty ? "Working..." : model.status)
-                    }
+                // The wait surface is a system UIAlertController with a system
+                // spinner, the same shape TrollStore uses for "Installing".
+                .background {
+                    SystemWaitAlert(
+                        isPresented: Binding(
+                            get: { model.workingStatus != nil || model.busy },
+                            set: { _ in }),
+                        text: model.workingStatus?.title(in: localization) ?? localization.text("search_searching"))
                 }
                 .actionSheet(item: $actionTarget) { app in
                     actionSheet(for: app)
@@ -112,39 +112,31 @@ struct SearchScreen: View {
     private func alertContent(for target: SearchAlert) -> Alert {
         switch target {
         case .takeLicence(let app):
-            return Alert(title: Text("Get licence?"),
-                         message: Text(app.trackName
-                                       + " is not in this account's library yet. Taking the "
-                                       + "free licence adds it, and the download starts "
-                                       + "after that."),
-                         primaryButton: .default(Text("Get and download")) {
+            return Alert(title: Text(localization.text("search_licence_question")),
+                         message: Text(localization.format("search_licence_notice", app.trackName)),
+                         primaryButton: .default(Text(localization.text("search_get_and_download"))) {
                              Task { await model.grantLicence(app) }
                          },
-                         secondaryButton: .cancel(Text("Cancel")) {
+                         secondaryButton: .cancel(Text(localization.text("common_cancel"))) {
                              model.declineLicence()
                          })
         case .licenceFailed(let message):
-            return Alert(title: Text("Licence"),
+            return Alert(title: Text(localization.text("search_licence")),
                          message: Text(message),
-                         dismissButton: .default(Text("OK")))
+                         dismissButton: .default(Text(localization.text("common_ok"))))
         case .fetchAssets(let app):
-            return Alert(title: Text("Fetch the signing components?"),
-                         message: Text("This build does not carry the four Apple binaries. "
-                                       + "Signing " + app.trackName + " needs them, so the app "
-                                       + "takes them from Apple's macOS restore image: about "
-                                       + "212 MB over roughly 450 requests, around a minute on "
-                                       + "a phone. It happens once, and the download is queued "
-                                       + "after it."),
-                         primaryButton: .default(Text("Fetch and download")) {
+            return Alert(title: Text(localization.text("assets_fetch_question")),
+                         message: Text(localization.format("assets_download_notice", app.trackName)),
+                         primaryButton: .default(Text(localization.text("assets_fetch_and_download"))) {
                              Task { await model.grantAssets() }
                          },
-                         secondaryButton: .cancel(Text("Cancel")) {
+                         secondaryButton: .cancel(Text(localization.text("common_cancel"))) {
                              model.declineAssets()
                          })
         case .fetchFailed(let message):
-            return Alert(title: Text("Signing components"),
+            return Alert(title: Text(localization.text("assets_components")),
                          message: Text(message),
-                         dismissButton: .default(Text("OK")))
+                         dismissButton: .default(Text(localization.text("common_ok"))))
         }
     }
 
@@ -170,27 +162,27 @@ struct SearchScreen: View {
     /// being inferred together.
     private func actions(for app: StoreApp) -> [ActionSheet.Button] {
         [
-            .default(Text("Download")) {
+            .default(Text(localization.text("alert_download"))) {
                 Task { await model.download(app, versionID: nil) }
             },
-            .default(Text("Version history")) {
+            .default(Text(localization.text("alert_version_history"))) {
                 sheet = .versions(app)
             },
-            .default(Text("Get licence")) {
+            .default(Text(localization.text("search_get_licence"))) {
                 Task { await model.acquireLicence(app) }
             },
-            .default(Text("Copy bundle ID")) {
+            .default(Text(localization.text("alert_copy_bundle_id"))) {
                 UIPasteboard.general.string = app.bundleId
             },
-            .default(Text("Copy app ID")) {
+            .default(Text(localization.text("alert_copy_app_id"))) {
                 UIPasteboard.general.string = String(app.trackId)
             },
-            .default(Text("Share")) {
+            .default(Text(localization.text("alert_share"))) {
                 if let url = URL(string: "https://apps.apple.com/app/id" + String(app.trackId)) {
                     sheet = .share(url)
                 }
             },
-            .cancel()
+            .cancel(Text(localization.text("common_cancel")))
         ]
     }
 
@@ -216,54 +208,6 @@ struct SearchScreen: View {
 /// Its own view rather than an alert assembled in SearchScreen's body: the
 /// inline `Binding(get:set:)` that drove that alert was part of what the type
 /// checker could not finish, and a request needs somewhere to keep its result.
-/// The waiting card, drawn over the screen while something takes a moment.
-///
-/// Opaque on purpose. A material let the results list read through the card, and
-/// the one line that explains the wait competed with whatever was behind it --
-/// which defeats the point of saying anything at all.
-private struct WorkingCard: View {
-    let text: String
-    /// Turns the spinner into a tick. SwiftUI has no built-in success mark --
-    /// `ProgressView` only draws a spinner or a bar -- so this is the usual
-    /// stand-in: an SF Symbol and a spring.
-    var done = false
-
-    var body: some View {
-        // Spinner above the line rather than beside it. Side by side, every
-        // extra word made the card wider and it ended up a banner; a fixed width
-        // keeps it a card and lets the line wrap instead.
-        VStack(spacing: 10) {
-            ZStack {
-                if done {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundColor(.green)
-                        .transition(.scale.combined(with: .opacity))
-                } else {
-                    ProgressView()
-                }
-            }
-            // Fixed, so swapping one for the other does not move the line below.
-            .frame(height: 24)
-
-            Text(text)
-                .font(.footnote)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(width: 190)
-        .padding(.vertical, 18)
-        .padding(.horizontal, 16)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color(UIColor.secondarySystemGroupedBackground))
-                .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
-        )
-        .animation(.spring(response: 0.32, dampingFraction: 0.62), value: done)
-    }
-}
-
 /// What sits under the search bar.
 ///
 /// Kept separate from SearchScreen because \`isSearching\` is only populated
@@ -273,6 +217,7 @@ private struct SearchBody: View {
     let onSelect: (StoreApp) -> Void
 
     @Environment(\.isSearching) private var isSearching
+    @Environment(\.appLocalization) private var localization
 
 
     var body: some View {
@@ -280,7 +225,7 @@ private struct SearchBody: View {
             if !model.results.isEmpty {
                 resultsList
             } else if model.hasSearched {
-                EmptyStateView(title: "No Results",
+                EmptyStateView(title: localization.text("search_empty"),
                                systemImage: "magnifyingglass",
                                detail: model.errorText)
             } else if model.history.isEmpty || !isSearching {
@@ -288,9 +233,9 @@ private struct SearchBody: View {
                 // keeping the launch screen empty, a long list here pushed the
                 // search bar out of view on launch.
                 EmptyStateView(
-                    title: "Search",
+                    title: localization.text("search_title"),
                     systemImage: "magnifyingglass",
-                    detail: "Look up an app by name, bundle identifier or App Store link.")
+                    detail: localization.text("search_hint"))
             } else {
                 historyList
             }
@@ -324,7 +269,7 @@ private struct SearchBody: View {
             } header: {
                 // A grouped list upper-cases its headers by default; the
                 // original shows "Results (38)".
-                Text("Results (\(model.results.count))")
+                Text(localization.format("search_results_count", model.results.count))
                     .textCase(nil)
             }
         }
@@ -351,11 +296,11 @@ private struct SearchBody: View {
                 }
                 .onDelete { model.removeHistory(at: $0) }
             } header: {
-                Text("Recent")
+                Text(localization.text("search_history_title"))
                     .textCase(nil)
             }
             Section {
-                Button("Clear history") { model.clearHistory() }
+                Button(localization.text("search_clear_history")) { model.clearHistory() }
             }
         }
         .listStyle(.insetGrouped)
@@ -439,15 +384,26 @@ final class SearchModel: ObservableObject {
     /// it survives the tab being rebuilt.
     @Published private(set) var history: [String] = []
     @Published private(set) var busy = false
-    @Published private(set) var status = ""
     @Published private(set) var errorText: String?
     @Published private(set) var hasSearched = false
     /// The question on screen, if any.
     @Published var alert: SearchAlert?
-    /// The line in the waiting card, for the two waits this screen owns: the
-    /// licence check that precedes a download, and taking a licence outright.
-    /// Search has its own (busy/status), because it was there first.
-    @Published private(set) var workingStatus: String?
+    /// The wait state is rendered in the current UI language.
+    enum WorkStatus {
+        case fetchingAssets
+        case acquiringLicence(String)
+        case licenceAcquired
+
+        func title(in localization: AppLocalization) -> String {
+            switch self {
+            case .fetchingAssets: return localization.text("assets_fetching")
+            case .acquiringLicence(let name): return localization.format("search_licence_getting", name)
+            case .licenceAcquired: return localization.text("search_licence_acquired")
+            }
+        }
+    }
+
+    @Published private(set) var workingStatus: WorkStatus?
     /// Whether that card has finished its work, which swaps the spinner for a tick.
     @Published private(set) var workingDone = false
 
@@ -458,6 +414,9 @@ final class SearchModel: ObservableObject {
 
     private static let historyKey = "com.a23bc.dliparebuild.searchHistory"
     private static let historyLimit = 12
+
+    @AppStorage(SettingsScreen.resultLimitKey) private var selectedLimit = 50
+    @AppStorage(SettingsScreen.customLimitKey) private var customLimit = 50
 
     init() {
         history = UserDefaults.standard.stringArray(forKey: Self.historyKey) ?? []
@@ -510,12 +469,20 @@ final class SearchModel: ObservableObject {
         guard query != lastQuery || results.isEmpty else { return }
         lastQuery = query
         busy = true
-        status = "Searching..."
         errorText = nil
-        defer { busy = false; status = "" }
+        defer { busy = false }
 
         do {
-            results = try await AppSession.shared.search(query)
+            let found = try await AppSession.shared.search(query)
+            // Honour the limit from Settings: a fixed 25/50/100, or the custom
+            // stepper value when the picker is on Custom (-1).
+            let limit: Int
+            if selectedLimit < 0 {
+                limit = max(1, customLimit)
+            } else {
+                limit = selectedLimit
+            }
+            results = Array(found.prefix(limit))
             hasSearched = true
             record(query)
         } catch {
@@ -570,7 +537,6 @@ final class SearchModel: ObservableObject {
         }
 
         DownloadManager.shared.start(app, versionID: versionID)
-        status = "Queued " + app.trackName
     }
 
     /// Permission granted: fetch, then run the download that waited for it.
@@ -582,7 +548,7 @@ final class SearchModel: ObservableObject {
 
         // A minute of nothing happening on screen reads as a hung app, so the
         // wait uses the card the licence wait already uses.
-        workingStatus = "Fetching the signing components from Apple..."
+        workingStatus = .fetchingAssets
         workingDone = false
         defer { workingStatus = nil }
 
@@ -608,7 +574,6 @@ final class SearchModel: ObservableObject {
     func declineAssets() {
         alert = nil
         pendingAssets = nil
-        status = ""
     }
 
     /// Takes a licence without leaving the screen.
@@ -637,7 +602,7 @@ final class SearchModel: ObservableObject {
     /// one of them ended up writing the failure into `errorText`, where it belongs
     /// to search and no one would have seen it.
     private func takeLicence(_ app: StoreApp) async -> Bool {
-        workingStatus = "Getting the licence for " + app.trackName + "..."
+        workingStatus = .acquiringLicence(app.trackName)
         workingDone = false
         let outcome = await AppSession.shared.acquireLicenceResult(for: app)
 
@@ -650,7 +615,7 @@ final class SearchModel: ObservableObject {
 
         // Felt before it is read, then held long enough to be read: the same
         // order a finished download uses.
-        workingStatus = "Licence acquired"
+        workingStatus = .licenceAcquired
         workingDone = true
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         try? await Task.sleep(nanoseconds: 1_200_000_000)
@@ -664,6 +629,5 @@ final class SearchModel: ObservableObject {
     func declineLicence() {
         alert = nil
         licenceVersion = nil
-        status = ""
     }
 }

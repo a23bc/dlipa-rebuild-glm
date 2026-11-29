@@ -1,7 +1,7 @@
 name: DLiPARebuild
 options:
   bundleIdPrefix: com.a23bc
-  # Localizations carried over from the original DLiPA 1.4.
+  # Keep these in sync with DLiPARebuild/Localization and AppLanguage.
   knownRegions: ['ar', 'de', 'en', 'es', 'fr', 'hi', 'id', 'it', 'ja', 'ko', 'ru', 'tr', 'vi', 'zh-Hans']
   deploymentTarget:
     iOS: "15.0"
@@ -20,7 +20,9 @@ targets:
           # which is not present. The launch screen comes from Info.plist.
           - "**/*.md"
           - "LaunchScreen.storyboard"
-          # actool wants a simulator runtime the runner does not have.
+          # Generate icons with scripts/prepare-app-icons.py. The compiled CAR
+          # and loose PNGs in Resources are checked in so the older CI runner
+          # does not need an installed simulator runtime for asset compilation.
           - "Assets.xcassets"
           # The four Apple binaries are no longer a bundle resource: the app
           # resolves them from Apple on first use (see AssetStaging.swift and

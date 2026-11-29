@@ -42,7 +42,10 @@ OUT_DIR=${OUT_DIR:-$ROOT/build/ios}
 BUILD_DIR=$(mktemp -d)
 trap 'rm -rf "$BUILD_DIR"' EXIT HUP INT TERM
 
-echo "==> Unicorn TCI ($TCI_REPO@$TCI_COMMIT) for iOS arm64, guest arch x86"
+echo "==> Unicorn TCI ($TCI_REPO@$TCI_COMMIT), guest arch $UNICORN_ARCH, host build $HOST_BUILD"
+for TOOL in cmake pkg-config cc make nm curl tar; do
+  command -v "$TOOL" >/dev/null 2>&1 || { echo "::error::required build tool missing: $TOOL" >&2; exit 1; }
+done
 
 curl -fL --retry 3 \
   "https://codeload.github.com/$TCI_REPO/tar.gz/$TCI_COMMIT" \
@@ -113,7 +116,29 @@ if [ "$HOST_BUILD" = "1" ]; then
     -DUNICORN_INSTALL=OFF
 else
   SDKROOT=$(xcrun --sdk iphoneos --show-sdk-path)
+  CLANG=$(xcrun --sdk iphoneos --find clang)
+  # Upstream probes CMAKE_C_COMPILER directly, without CMAKE_C_FLAGS. On an
+  # Intel Mac that detects x86_64 and adds -mcx16 to the ARM64 build. Give
+  # every compiler invocation the iOS target, including those probes.
+  cat > "$BUILD_DIR/ios-clang" <<EOF
+#!/bin/sh
+exec "$CLANG" -target arm64-apple-ios15.0 -isysroot "$SDKROOT" "\$@"
+EOF
+  chmod +x "$BUILD_DIR/ios-clang"
+  # QEMU separately guesses x86_64 from Darwin's hw.optional.x86_64 sysctl,
+  # even when the compiler targets ARM64. Pin its host CPU for iOS only.
+  python3 - "$SRC_DIR/CMakeLists.txt" <<'PY'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+text = path.read_text()
+anchor = 'execute_process(COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/qemu/configure\n        --cc=${CMAKE_C_COMPILER}\n'
+if text.count(anchor) != 1:
+    raise SystemExit('pinned QEMU configure call changed; refusing an ambiguous rewrite')
+path.write_text(text.replace(anchor, anchor + '        --cpu=aarch64\n'))
+PY
   cmake -S "$SRC_DIR" -B "$BUILD_DIR/build" \
+    -DCMAKE_C_COMPILER="$BUILD_DIR/ios-clang" \
     -DCMAKE_SYSTEM_NAME=iOS \
     -DCMAKE_OSX_SYSROOT="$SDKROOT" \
     -DCMAKE_OSX_ARCHITECTURES=arm64 \
@@ -143,6 +168,15 @@ fi
 # is exactly what a PROT_EXEC request looks like.
 if ! grep -q "CONFIG_TCG_INTERPRETER" "$BUILD_DIR/build/config-host.h" 2>/dev/null; then
   echo "::warning::CONFIG_TCG_INTERPRETER is not in config-host.h; relying on the explicit -D" >&2
+fi
+
+# Upstream's execute_process does not propagate a failed QEMU configure.
+# Stop here instead of compiling with an incomplete config and misleading
+# typedef or architecture errors. Keep the diagnostic in the outer build log.
+if ! grep -q "^CONFIG_TCG_INTERPRETER=y" "$BUILD_DIR/build/config-host.mak" 2>/dev/null; then
+  echo "::error::QEMU configure did not produce the required TCI configuration" >&2
+  if [ -f "$BUILD_DIR/build/config.log" ]; then tail -n 60 "$BUILD_DIR/build/config.log" >&2; fi
+  exit 1
 fi
 
 cmake --build "$BUILD_DIR/build" --parallel "$(sysctl -n hw.ncpu)"

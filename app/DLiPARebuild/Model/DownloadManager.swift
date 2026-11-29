@@ -21,6 +21,9 @@ final class DownloadJob: ObservableObject, Identifiable {
     /// nil means "whatever the store hands out today".
     let versionID: String?
     let fileName: String
+    /// The account that started this download, for grouping in the Downloads tab.
+    /// Stored as the email when available, else the DSID.
+    let accountLabel: String
 
     var appName: String { app.trackName }
     var bundleID: String { app.bundleId }
@@ -63,10 +66,16 @@ final class DownloadJob: ObservableObject, Identifiable {
     @Published private(set) var received: Int64 = 0
     @Published private(set) var expected: Int64 = 0
 
-    init(app: StoreApp, versionID: String?, fileName: String) {
+    init(app: StoreApp, versionID: String?, fileName: String, accountLabel: String) {
         self.app = app
         self.versionID = versionID
         self.fileName = fileName
+        self.accountLabel = accountLabel
+    }
+
+    static func currentAccountLabel() -> String {
+        guard let account = AppSession.shared.activeAccount else { return "Unknown account" }
+        return account.email.isEmpty ? account.dsid : account.email
     }
 
     var fraction: Double {
@@ -81,8 +90,8 @@ final class DownloadJob: ObservableObject, Identifiable {
         }
     }
 
-    var statusText: String {
-        if isPaused { return "Paused" }
+    func statusText(in localization: AppLocalization) -> String {
+        if isPaused { return localization.text("downloads_paused") }
 
         switch state {
         case .requesting:
@@ -90,14 +99,14 @@ final class DownloadJob: ObservableObject, Identifiable {
             // 101 seconds of page mapping against 3 seconds of transfer in the
             // 06:41 run. Sixty seconds of "Requesting" with nothing moving reads
             // as a hang, which is exactly how it was read.
-            return "Starting the download engine (1-2 min)"
+            return localization.text("downloads_starting")
         case .downloading:
             if expected > 0 {
                 return DownloadJob.size(received) + " / " + DownloadJob.size(expected)
             }
             return DownloadJob.size(received)
         case .finished(let name):
-            return "Saved " + name
+            return localization.format("downloads_saved", name)
         case .failed(let message):
             return message
         }
@@ -139,10 +148,8 @@ final class DownloadManager: ObservableObject {
 
     @Published private(set) var jobs: [DownloadJob] = []
 
-    /// Short-lived message shown over the app when a download lands. The row
-    /// itself stays quiet: "Saved …" under the bundle id said nothing the row
-    /// did not already show.
-    @Published private(set) var toast: String?
+    /// The app named in the short-lived completion banner.
+    @Published private(set) var toastAppName: String?
 
     private init() {}
 
@@ -158,7 +165,8 @@ final class DownloadManager: ObservableObject {
         // old build with the newest number.
         let version = versionID ?? app.version ?? "latest"
         let name = app.bundleId + "-" + version + ".ipa"
-        let job = DownloadJob(app: app, versionID: versionID, fileName: name)
+        let job = DownloadJob(app: app, versionID: versionID, fileName: name,
+                              accountLabel: DownloadJob.currentAccountLabel())
 
         jobs.insert(job, at: 0)
 
@@ -220,6 +228,7 @@ final class DownloadManager: ObservableObject {
                 DownloadMetadataStore.write(app,
                                             version: job.versionText,
                                             minimumOS: identity?.minimumOS ?? app.minimumOsVersion,
+                                            account: job.accountLabel,
                                             for: file)
 
                 if let artwork = URL(string: app.artworkUrl100 ?? app.artworkUrl60 ?? "") {
@@ -235,7 +244,7 @@ final class DownloadManager: ObservableObject {
 
                 // Done is felt before it is read.
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
-                showToast(app.trackName + " downloaded")
+                showToast(for: app.trackName)
             } catch {
                 job.fail(error.localizedDescription)
                 AppLog.error("download failed: " + error.localizedDescription, .download)
@@ -245,12 +254,12 @@ final class DownloadManager: ObservableObject {
         return job
     }
 
-    private func showToast(_ message: String) {
-        toast = message
+    private func showToast(for appName: String) {
+        toastAppName = appName
 
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
-            if toast == message { toast = nil }
+            if toastAppName == appName { toastAppName = nil }
         }
     }
 
@@ -308,16 +317,19 @@ struct DownloadMetadata: Codable {
     /// The icon itself, so the list does not need the network to draw a row that has
     /// been sitting there for weeks.
     var artworkData: Data?
+    /// The account that downloaded this package. Optional so older sidecars decode.
+    var account: String?
 }
 
 enum DownloadMetadataStore {
-    static func write(_ app: StoreApp, version: String, minimumOS: String?, for file: URL) {
+    static func write(_ app: StoreApp, version: String, minimumOS: String?, account: String, for file: URL) {
         let metadata = DownloadMetadata(name: app.trackName,
                                         bundleID: app.bundleId,
                                         version: version,
                                         artwork: app.artworkUrl100 ?? app.artworkUrl60,
                                         minimumOS: minimumOS,
-                                        artworkData: nil)
+                                        artworkData: nil,
+                                        account: account)
 
         guard let data = try? PropertyListEncoder().encode(metadata) else { return }
         try? data.write(to: sidecar(for: file))

@@ -5,6 +5,7 @@ import SwiftUI
 /// SwiftUI. The SAP session lives in AppSession so that sign-in, search and the
 /// download path all drive the same signer.
 struct AccountsScreen: View {
+    @Environment(\.appLocalization) private var localization
     @ObservedObject private var model = AppSession.shared
     @State private var showingSignIn = false
     /// Non-nil once Apple has asked for a verification code. It drives the
@@ -19,9 +20,9 @@ struct AccountsScreen: View {
             Group {
                 if model.accounts.isEmpty {
                     EmptyStateView(
-                        title: "No Accounts",
+                        title: localization.text("accounts_empty"),
                         systemImage: "person.crop.circle",
-                        detail: "Add an Apple ID to sign in. Credentials stay on this device."
+                        detail: localization.text("accounts_empty_hint")
                     )
                 } else {
                     List {
@@ -49,7 +50,7 @@ struct AccountsScreen: View {
                     .listStyle(.insetGrouped)
                 }
             }
-            .navigationTitle("Accounts")
+            .navigationTitle(localization.text("accounts_title"))
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     // A real button, not a bare Image: the previous version
@@ -64,7 +65,7 @@ struct AccountsScreen: View {
                         Image(systemName: "plus")
                     }
                     .disabled(model.busy)
-                    .accessibilityLabel("Add account")
+                    .accessibilityLabel(localization.text("accounts_add"))
                 }
             }
             .sheet(isPresented: $showingSignIn) {
@@ -81,12 +82,10 @@ struct AccountsScreen: View {
             .sheet(item: $twoFactor, onDismiss: { twoFactor = nil }) { challenge in
                 TwoFactorView(model: model, challenge: challenge)
             }
-            .overlay {
-                if model.busy {
-                    ProgressView(model.status.isEmpty ? "Working..." : model.status)
-                        .padding()
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                }
+            .background {
+                SystemWaitAlert(
+                    isPresented: Binding(get: { model.busy }, set: { _ in }),
+                    text: localization.text((model.signInStatus ?? .signingIn).rawValue))
             }
         }
         .onReceive(NotificationCenter.default.publisher(
@@ -114,6 +113,7 @@ struct AccountsScreen: View {
 /// buttons is what makes that split reliable inside a List -- a tap gesture on
 /// the row would otherwise swallow the disclosure taps.
 private struct AccountRow: View {
+    @Environment(\.appLocalization) private var localization
     let account: StoreAccount
     let isActive: Bool
     let isExpanded: Bool
@@ -152,19 +152,13 @@ private struct AccountRow: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel(isExpanded ? "Hide account details" : "Show account details")
+                .accessibilityLabel(localization.text(isExpanded ? "accounts_hide_details" : "accounts_show_details"))
             }
 
             if isExpanded {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("DSID: " + account.dsid)
-                    // The raw value goes with the label. The label is derived from the
-                            // leading number, and two accounts with different regions can
-                            // share it -- so the part that actually names the store is the
-                            // tail, and hiding it lets the row claim a country Apple did
-                            // not give.
-                            Text("Storefront: " + Storefront.label(account.storefront)
-                                 + (account.storefront.isEmpty ? "" : "  (" + account.storefront + ")"))
+                    Text(storefrontText)
                 }
                 .font(.caption)
                 .foregroundColor(.secondary)
@@ -172,6 +166,16 @@ private struct AccountRow: View {
             }
         }
         .padding(.vertical, 2)
+    }
+
+    // Keep the full storefront identifier alongside the region name: the
+    // numeric prefix alone does not distinguish every storefront.
+    private var storefrontText: String {
+        let storefront = account.storefront
+        let title = localization.text("storefront_title")
+        let region = Storefront.label(storefront, locale: localization.locale)
+        let identifier = storefront.isEmpty ? "" : "  (\(storefront))"
+        return "\(title): \(region)\(identifier)"
     }
 }
 
@@ -190,6 +194,7 @@ struct SignInView: View {
     let onTwoFactorRequired: (String, String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appLocalization) private var localization
 
     @State private var email = ""
     @State private var password = ""
@@ -210,7 +215,7 @@ struct SignInView: View {
                         .textInputAutocapitalization(.never)
                         .keyboardType(.emailAddress)
                         .disableAutocorrection(true)
-                    SecureField("Password", text: $password)
+                    SecureField(localization.text("alert_password_placeholder"), text: $password)
                 }
                 if !errorText.isEmpty {
                     Section {
@@ -222,13 +227,9 @@ struct SignInView: View {
                 if needsAssetFetch {
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("DLiPA has to open the signing runtime before Apple "
-                                 + "will look at these credentials, and this build does not "
-                                 + "carry the four components it runs. Taking them from "
-                                 + "Apple's restore image costs about 212 MB, once, and takes "
-                                 + "around a minute on a phone.")
+                            Text(localization.text("assets_signin_notice"))
                                 .font(.footnote)
-                            Button(fetchingAssets ? "Fetching..." : "Fetch and sign in") {
+                            Button(localization.text(fetchingAssets ? "assets_fetching_short" : "assets_fetch_and_signin")) {
                                 fetchAssets()
                             }
                             .disabled(fetchingAssets)
@@ -236,18 +237,18 @@ struct SignInView: View {
                     }
                 }
                 Section {
-                    Button("Sign in") { submit() }
+                    Button(localization.text("alert_sign_in")) { submit() }
                         .disabled(model.busy || email.isEmpty || password.isEmpty
                                   || fetchingAssets)
                 }
             }
-            .navigationTitle("Add Account")
+            .navigationTitle(localization.text("accounts_add"))
             // Sheets default to an inline title, which puts the form right
             // under the bar. A large title gives the same gap Settings has.
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(localization.text("common_cancel")) { dismiss() }
                 }
             }
         }
@@ -331,6 +332,7 @@ struct TwoFactorView: View {
     let challenge: TwoFactorChallenge
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appLocalization) private var localization
 
     @State private var code = ""
     @State private var errorText = ""
@@ -339,10 +341,10 @@ struct TwoFactorView: View {
         NavigationView {
             Form {
                 Section {
-                    Text("Enter the verification code Apple sent to your other devices.")
+                    Text(localization.text("alert_2f_auth_message"))
                         .font(.footnote)
                         .foregroundColor(.secondary)
-                    TextField("Verification code", text: $code)
+                    TextField(localization.text("alert_2f_auth_placeholder"), text: $code)
                         .keyboardType(.numberPad)
                         .textInputAutocapitalization(.never)
                         .disableAutocorrection(true)
@@ -353,15 +355,15 @@ struct TwoFactorView: View {
                     }
                 }
                 Section {
-                    Button("Verify") { submit() }
+                    Button(localization.text("accounts_verify")) { submit() }
                         .disabled(model.busy || code.isEmpty)
                 }
             }
-            .navigationTitle("Two-Factor")
+            .navigationTitle(localization.text("alert_2f_auth"))
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(localization.text("common_cancel")) { dismiss() }
                 }
             }
         }
@@ -377,7 +379,7 @@ struct TwoFactorView: View {
                 dismiss()
             } catch StoreError.twoFactorRequired {
                 // Apple asked again: the code was wrong or had expired.
-                errorText = "Apple did not accept that code. Try the newest one."
+                errorText = localization.text("accounts_code_rejected")
             } catch {
                 errorText = error.localizedDescription
                 AppLog.error("2FA failed: " + error.localizedDescription, .auth)

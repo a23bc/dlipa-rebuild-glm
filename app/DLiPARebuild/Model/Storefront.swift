@@ -163,21 +163,16 @@ enum Storefront {
         return countries[id]
     }
 
-    /// A readable label: the country in the user's own language, or the id when
-    /// the storefront is not in the table.
-    static func label(_ raw: String?) -> String {
+    /// The localized country name and its code, or the storefront identifier.
+    static func label(_ raw: String?, locale: Locale) -> String {
         guard let id = regionID(raw) else {
             let trimmed = raw?.trimmingCharacters(in: .whitespaces) ?? ""
-            return trimmed.isEmpty ? "Unknown" : trimmed
+            return trimmed.isEmpty ? locale.localizedString(forRegionCode: "ZZ") ?? "Unknown" : trimmed
         }
-        // The code is stable across languages, the name is not: it comes from
-        // Locale, not from this app's strings, which is why an English UI shows
-        // the country in the device's language. Both are shown so the value can
-        // be read either way.
         if let code = countries[id],
-           let name = Locale.current.localizedString(forRegionCode: code) {
+           let name = locale.localizedString(forRegionCode: code) {
             return code + " · " + name
         }
-        return "Region " + id
+        return id
     }
 }

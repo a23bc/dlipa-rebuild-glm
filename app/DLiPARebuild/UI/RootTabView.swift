@@ -9,6 +9,7 @@ struct RootTabView: View {
     /// row inside Settings instead of on the tab, which cannot be intercepted
     /// without replacing the whole tab bar.
     @AppStorage(SettingsScreen.showDiagnosticsKey) private var showDiagnostics = false
+    @Environment(\.appLocalization) private var localization
     @ObservedObject private var downloads = DownloadManager.shared
 
     /// Which tab is showing. Held here so the fade can key off it: an
@@ -50,37 +51,37 @@ struct RootTabView: View {
     var body: some View {
         TabView(selection: $selection) {
             SearchScreen()
-                .tabItem { Label("Search", systemImage: "magnifyingglass") }
+                .tabItem { Label(localization.text("search_title"), systemImage: "magnifyingglass") }
                 .tag(Tab.search.rawValue)
 
             DownloadsScreen()
-                .tabItem { Label("Downloads", systemImage: "arrow.down.app") }
+                .tabItem { Label(localization.text("downloads_title"), systemImage: "arrow.down.app") }
                 .tag(Tab.downloads.rawValue)
 
             AccountsScreen()
-                .tabItem { Label("Accounts", systemImage: "person.crop.circle") }
+                .tabItem { Label(localization.text("accounts_title"), systemImage: "person.crop.circle") }
                 .tag(Tab.accounts.rawValue)
 
             SettingsScreen()
-                .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tabItem { Label(localization.text("settings_title"), systemImage: "gearshape") }
                 .tag(Tab.settings.rawValue)
 
             if showDiagnostics {
                 DiagnosticsScreen()
-                    .tabItem { Label("Diagnostics", systemImage: "stethoscope") }
+                    .tabItem { Label(localization.text("diagnostics_title"), systemImage: "stethoscope") }
                     .tag(Tab.diagnostics.rawValue)
             }
         }
         // One toast for the whole app: a download finishes whether or not the
         // tab that started it is on screen.
         .overlay(alignment: .bottom) {
-            if let toast = downloads.toast {
-                ToastLine(text: toast)
+            if let appName = downloads.toastAppName {
+                ToastLine(text: localization.format("downloads_completed", appName))
             } else if fetchingAssets {
-                ToastLine(text: "Fetching the signing components from Apple (~212 MB, once)...")
+                ToastLine(text: localization.text("assets_fetching_launch"))
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: downloads.toast)
+        .animation(.easeInOut(duration: 0.2), value: downloads.toastAppName)
         .onAppear(perform: askAboutAssets)
         .alert(item: $alert) { item in alertContent(for: item) }
     }
@@ -136,28 +137,23 @@ struct RootTabView: View {
     private func alertContent(for item: RootAlert) -> Alert {
         switch item {
         case .askAssets:
-            return Alert(title: Text("Fetch the signing components?"),
-                         message: Text("This build does not carry the four Apple binaries, "
-                                       + "and DLiPA needs them to sign anything. Taking them "
-                                       + "from Apple's macOS restore image costs about 212 MB "
-                                       + "over roughly 450 requests -- around a minute on a "
-                                       + "phone, and once. Choosing Later leaves the app unable "
-                                       + "to sign until you agree."),
-                         primaryButton: .default(Text("Fetch now")) {
+            return Alert(title: Text(localization.text("assets_fetch_question")),
+                         message: Text(localization.text("assets_fetch_notice")),
+                         primaryButton: .default(Text(localization.text("assets_fetch_now"))) {
                              fetchAssets()
                          },
-                         secondaryButton: .cancel(Text("Later")) {
+                         secondaryButton: .cancel(Text(localization.text("common_later"))) {
                              AppLog.info("asset fetch declined at launch; signing stays "
                                          + "unavailable until it is agreed", .assets)
                          })
         case .fetchDone(let report):
-            return Alert(title: Text("Signing components"),
+            return Alert(title: Text(localization.text("assets_components")),
                          message: Text(report),
-                         dismissButton: .default(Text("OK")))
+                         dismissButton: .default(Text(localization.text("common_ok"))))
         case .fetchFailed(let message):
-            return Alert(title: Text("Signing components"),
+            return Alert(title: Text(localization.text("assets_components")),
                          message: Text(message),
-                         dismissButton: .default(Text("Try again")) {
+                         dismissButton: .default(Text(localization.text("common_try_again"))) {
                              fetchAssets()
                          })
         }

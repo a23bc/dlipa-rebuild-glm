@@ -1,5 +1,7 @@
 build/
 app/build/
+/app/DLiPARebuild.xcodeproj/
+/app/DLiPARebuild/Frameworks/SapBridge.xcframework/
 app/DLiPA/Frameworks/SapBridge.framework/
 *.xcuserstate
 xcuserdata/

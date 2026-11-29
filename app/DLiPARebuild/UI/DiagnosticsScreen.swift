@@ -7,6 +7,7 @@ import UIKit
 /// here rather than only in Console.app, because attaching a device to a
 /// debugger is not something anyone wants to do to report a bug.
 struct DiagnosticsScreen: View {
+    @Environment(\.appLocalization) private var localization
     @State private var running = false
     /// When the current probe started. The Store runtime takes long enough that
     /// a disabled button with no other change reads as a hang, so the elapsed
@@ -103,46 +104,46 @@ struct DiagnosticsScreen: View {
             VStack(spacing: 0) {
                 Form {
                     Section {
-                        Toggle("Record log", isOn: $recording)
+                        Toggle(localization.text("diagnostics_record"), isOn: $recording)
                             .onChange(of: recording) { value in
                                 // Release builds drop .debug before anyone can
                                 // read it; this is the switch that keeps it.
                                 AppLog.isRecording = value
                                 refresh()
                             }
-                        Toggle("Open the SAP runtime at launch", isOn: $prewarmAtLaunch)
+                        Toggle(localization.text("diagnostics_prewarm"), isOn: $prewarmAtLaunch)
                             .onChange(of: prewarmAtLaunch) { _ in refresh() }
-                        Toggle("Map the shared cache on demand (next launch)", isOn: $lazyCachePages)
+                        Toggle(localization.text("diagnostics_lazy_cache"), isOn: $lazyCachePages)
                             .onChange(of: lazyCachePages) { _ in refresh() }
-                        Toggle("Reuse one runtime across accounts (next launch)",
+                        Toggle(localization.text("diagnostics_reuse_runtime"),
                                isOn: $accountReuse)
                             .onChange(of: accountReuse) { _ in refresh() }
-                        Toggle("Log the mapping measurements (next launch)",
+                        Toggle(localization.text("diagnostics_mapping_census"),
                                isOn: $mappingCensus)
                             .onChange(of: mappingCensus) { _ in refresh() }
-                        Toggle("Authenticate through the Store runtime",
+                        Toggle(localization.text("diagnostics_native_auth"),
                                isOn: $nativeAuthenticate)
                             .onChange(of: nativeAuthenticate) { _ in refresh() }
                     }
 
                     Section {
-                        Button("Run SAP self test") { runSAP() }
+                        Button(localization.text("diagnostics_sap_test")) { runSAP() }
                             .disabled(running)
-                        Button("Run framework probe") { runFrameworkProbe() }
+                        Button(localization.text("diagnostics_framework_probe")) { runFrameworkProbe() }
                             .disabled(running)
-                        Button("Probe anisette daemon") { probeAnisetteDaemon() }
-                        Button("Probe anisette identity") { probeAnisetteIdentity() }
+                        Button(localization.text("diagnostics_anisette_daemon")) { probeAnisetteDaemon() }
+                        Button(localization.text("diagnostics_anisette_identity")) { probeAnisetteIdentity() }
                             .disabled(running)
-                        Button("Generate kbsync (Gate 0)") { runKBSync() }
+                        Button(localization.text("diagnostics_kbsync")) { runKBSync() }
                             .disabled(running)
-                        Button("Open Store runtime (E1-a)") { runStoreSmoke() }
+                        Button(localization.text("diagnostics_store_runtime")) { runStoreSmoke() }
                             .disabled(running)
 
                         // Measurement, not a feature: the same extraction CI runs, on
                         // this device. It asks go-macho for about 1.6 GB in one
                         // allocation during the export step, which is enough to end the
                         // process -- worth knowing before it is called harmless.
-                        Button("Fetch SAP assets (measure)") { fetchAssets() }
+                        Button(localization.text("diagnostics_fetch_assets")) { fetchAssets() }
                             .disabled(running)
                     }
 
@@ -154,7 +155,7 @@ struct DiagnosticsScreen: View {
                             TimelineView(.periodic(from: started, by: 1)) { context in
                                 HStack(spacing: 8) {
                                     ProgressView()
-                                    Text("working… \(Int(context.date.timeIntervalSince(started)))s")
+                                    Text(localization.format("diagnostics_elapsed", Int(context.date.timeIntervalSince(started))))
                                         .foregroundColor(.secondary)
                                 }
                             }
@@ -162,8 +163,8 @@ struct DiagnosticsScreen: View {
                     }
 
                     Section {
-                        Button("Share log") { shareLog() }
-                        Button("Clear log", role: .destructive) {
+                        Button(localization.text("log_share")) { shareLog() }
+                        Button(localization.text("diagnostics_clear_log"), role: .destructive) {
                             AppLog.clear()
                             refresh()
                         }
@@ -182,7 +183,7 @@ struct DiagnosticsScreen: View {
                     // the screen stops costing what the window holds.
                     LazyVStack(alignment: .leading, spacing: 2) {
                         if omitted > 0 {
-                            Text("… " + String(omitted) + " earlier entries omitted …")
+                            Text(localization.format("diagnostics_entries_omitted", omitted))
                                 .font(.system(.caption2, design: .monospaced))
                                 .foregroundColor(.secondary)
                         }
@@ -199,7 +200,7 @@ struct DiagnosticsScreen: View {
                     .padding(.vertical, 8)
                 }
             }
-            .navigationTitle("Diagnostics")
+            .navigationTitle(localization.text("diagnostics_title"))
             .onAppear {
                 AppLog.onChanged { refresh() }
                 refresh()

@@ -25,7 +25,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         // The app is a SwiftUI shell now. It is hosted in the existing
         // UIKit scene so the launch path, logging and icon plumbing stay
         // exactly as they were; only the view hierarchy changed.
-        let controller = UIHostingController(rootView: RootTabView())
+        let controller = UIHostingController(rootView: AppLanguageScope { RootTabView() })
         window.rootViewController = controller
         window.backgroundColor = .systemBackground
         self.window = window

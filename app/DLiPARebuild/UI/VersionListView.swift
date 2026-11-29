@@ -10,6 +10,7 @@ struct VersionListView: View {
     var onPick: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.appLocalization) private var localization
     @State private var versions: AppStoreClient.VersionList?
     /// Resolved marketing versions, filled in as rows appear.
     @State private var titles: [String: String] = [:]
@@ -20,10 +21,10 @@ struct VersionListView: View {
         NavigationView {
             Group {
                 if loading {
-                    ProgressView("Loading...")
+                    ProgressView(localization.text("hud_loading"))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let errorText {
-                    EmptyStateView(title: "Failed", systemImage: "exclamationmark.triangle",
+                    EmptyStateView(title: localization.text("common_failed"), systemImage: "exclamationmark.triangle",
                                    detail: errorText)
                 } else if let versions {
                     List {
@@ -63,11 +64,11 @@ struct VersionListView: View {
                     }
                 }
             }
-            .navigationTitle("Version History")
+            .navigationTitle(localization.text("alert_version_history"))
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { dismiss() }
+                    Button(localization.text("common_done")) { dismiss() }
                 }
             }
         }

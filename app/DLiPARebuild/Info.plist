@@ -57,8 +57,8 @@
 			</array>
 		</dict>
 	</dict>
-	<!-- Icon files copied in from the original bundle under their real
-	     names, which is what a working install uses. -->
+	<!-- Icon resources are generated from AppIcon by scripts/prepare-app-icons.py.
+	     Keep these names aligned with actool's generated icon metadata. -->
 	<key>CFBundleIcons</key>
 	<dict>
 		<key>CFBundlePrimaryIcon</key>

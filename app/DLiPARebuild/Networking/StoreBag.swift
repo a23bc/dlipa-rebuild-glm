@@ -261,27 +261,24 @@ enum StoreError: LocalizedError {
     /// User-facing message. Specific detail goes to the log so the alert stays
     /// short and localised the way the original app does it.
     var errorDescription: String? {
+        let localization = AppLocalization.current
         switch self {
         case .noBagEndpoint, .malformedBag, .signingFailed, .untrustedEndpoint:
-            return NSLocalizedString("toast_something_wrong", comment: "Generic failure")
+            return localization.text("toast_something_wrong")
         case .assetsNotFetched:
-            return "DLiPA needs the signing components before it can sign anything."
+            return localization.text("assets_required")
         case .httpError(let code, let body):
-            let fmt = NSLocalizedString("Apple returned HTTP %d: %@", comment: "HTTP failure")
-            return String(format: fmt, code, body)
+            return localization.format("Apple returned HTTP %d: %@", code, body)
         case .failureType(let type, let message):
             // Apple reports numeric failure types; the .strings files carry the
             // named keys, so translate the number first. Unknown values fall
             // back to the raw type.
             let key = StoreError.failureKey(for: type)
-            if message.isEmpty {
-                return NSLocalizedString(key, comment: "Apple failure type")
-            }
-            return NSLocalizedString(key, value: message, comment: "Apple failure type with message")
+            return localization.text(key, fallback: message.isEmpty ? type : message)
         case .twoFactorRequired:
-            return NSLocalizedString("alert_2f_auth_message", comment: "2FA required")
+            return localization.text("alert_2f_auth_message")
         case .codeUnseen:
-            return "Apple never saw that code. Enter the newest one and try again."
+            return localization.text("accounts_code_unseen")
         }
     }
 

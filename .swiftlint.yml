@@ -50,8 +50,7 @@ cyclomatic_complexity:
   error: 30
 
 file_length:
-  # AppStoreClient.swift is 2,155 lines and there is no honest way to say
-  # that in a rule added after the fact. Raised rather than excluded: the
+  # AppStoreClient.swift is already unusually large. Raised rather than excluded:
   # file stays checked by every other rule, including for new code, and a
   # fourth 2,000-line file anywhere else still gets a warning.
   warning: 1200

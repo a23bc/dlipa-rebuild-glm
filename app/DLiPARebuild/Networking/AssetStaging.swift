@@ -310,7 +310,7 @@ enum AssetError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingFromBundle(let name):
-            return name + " is not in the app bundle";
+            return AppLocalization.current.format("assets_missing_bundle", name)
         }
     }
 }
