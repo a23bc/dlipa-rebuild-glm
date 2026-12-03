@@ -20,11 +20,26 @@ import (
 func main() {
 	started := time.Now()
 
-	headers, state, err := sapbridge.AnisetteHeaders(nil)
+	response, err := sapbridge.NewAnisette().Headers("")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "[adispike] anisette:", err)
 		os.Exit(1)
 	}
+
+	var result struct {
+		Headers map[string]string `json:"headers"`
+		State   string            `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(response), &result); err != nil {
+		fmt.Fprintln(os.Stderr, "[adispike] decode:", err)
+		os.Exit(1)
+	}
+	state, err := base64.StdEncoding.DecodeString(result.State)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "[adispike] state:", err)
+		os.Exit(1)
+	}
+	headers := result.Headers
 
 	names := make([]string, 0, len(headers))
 	for name := range headers {
@@ -39,16 +54,7 @@ func main() {
 		fmt.Printf("%s=%d\n", name, len(headers[name]))
 	}
 
-	data, err := json.Marshal(map[string]any{
-		"headers": headers,
-		"state":   base64.StdEncoding.EncodeToString(state),
-	})
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "[adispike] encode:", err)
-		os.Exit(1)
-	}
-
-	if err := os.WriteFile("/root/.dlipa_control/ours-anisette.json", data, 0o600); err != nil {
+	if err := os.WriteFile("/root/.dlipa_control/ours-anisette.json", []byte(response), 0o600); err != nil {
 		fmt.Fprintln(os.Stderr, "[adispike] write:", err)
 		os.Exit(1)
 	}
