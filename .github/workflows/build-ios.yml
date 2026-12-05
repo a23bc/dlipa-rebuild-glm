@@ -503,10 +503,10 @@ jobs:
           # relative path, and a 7 MB unrecognised file at the bundle root is
           # exactly the kind of thing MobileInstallation rejects. Nothing
           # stages SapAssets into the bundle any more, so anything outside
-          # this allowlist is now unambiguously a mistake -- which is what
-          # makes deleting it safe.
+          # this allowlist fails the build. Never delete a sealed resource:
+          # CodeResources must still match the files packaged into the IPA.
           APP=$(find app/build -name "DLiPARebuild.app" -maxdepth 4 -type d | head -n 1)
-          echo "==> bundle root before cleanup"
+          echo "==> sealed bundle root"
           ls -la "$APP"
           # The executable name has to come from the bundle, not from a
           # hard-coded string. The allowlist here said "DLiPA" while the
@@ -514,17 +514,20 @@ jobs:
           # itself and the IPA packaged a bundle with no executable.
           EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APP/Info.plist")
           echo "==> executable: $EXE"
-          find "$APP" -maxdepth 1 -type f ! -name "Info.plist" ! -name "PkgInfo" \
+          UNEXPECTED=$(find "$APP" -maxdepth 1 -type f ! -name "Info.plist" ! -name "PkgInfo" \
             ! -name "$EXE" ! -name "Assets.car" ! -name "*.png" \
-            ! -name "BuildID.txt" \
-            -print -delete
+            ! -name "BuildID.txt" ! -name "blank_audio.mp3" -print)
+          if [ -n "$UNEXPECTED" ]; then
+            echo "::error::unexpected sealed bundle resources"
+            printf '%s\n' "$UNEXPECTED"
+            exit 1
+          fi
           if [ ! -f "$APP/$EXE" ]; then
-            echo "::error::cleanup removed the executable $EXE"
+            echo "::error::missing executable $EXE"
             ls -la "$APP"
             exit 1
           fi
-          echo "==> bundle root after cleanup"
-          ls -la "$APP"
+          python3 scripts/check-bundle-resources.py "$APP"
 
       - name: Package as IPA
         id: ipa
@@ -541,6 +544,7 @@ jobs:
           SHA=$(shasum -a 256 "${{ steps.app.outputs.path }}/$EXE" | cut -c1-8)
           NAME="DLiPARebuild-${SHA}.ipa"
           sh scripts/package-ipa.sh "${{ steps.app.outputs.path }}" "$NAME"
+          shasum -a 256 "$NAME" > "$NAME.sha256"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           ls -la "$NAME"
 
@@ -553,7 +557,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: DLiPA-ipa
-          path: ${{ steps.ipa.outputs.name }}
+          path: |
+            ${{ steps.ipa.outputs.name }}
+            ${{ steps.ipa.outputs.name }}.sha256
           retention-days: 30
           if-no-files-found: error
 

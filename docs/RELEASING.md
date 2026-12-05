@@ -19,6 +19,8 @@ What a build carries, what the numbers in it mean, and which of them anything ac
 
 `DLiPARebuild-<digest>.ipa`, where `<digest>` is the first 8 hex characters of the **sha256 of the executable inside the bundle** — a digest of the file, not of the commit. That is what the name is for: a copy downloaded from an earlier run cannot be mistaken for the current build, because it is a different binary.
 
+The workflow uploads an IPA SHA-256 sidecar with the candidate. Packaging checks every hash in CodeResources before copying the app and again inside the completed ZIP. The sealed bundle guard fails on unexpected files and never deletes resources after sealing.
+
 `Payload/DLiPARebuild.app/BuildID.txt` is the file that answers "which commit is this". The workflow writes it, and the app logs its contents at launch. It also records Xcode, iPhoneOS SDK, Go, gomobile and gobind versions. Both mobile tools are installed at the version selected by `sapbridge/go.mod`. Use BuildID instead of probing the Mach-O for strings: Swift merges string literals, so a build can lack a probe string it logically contains.
 
 ## Signing and install
