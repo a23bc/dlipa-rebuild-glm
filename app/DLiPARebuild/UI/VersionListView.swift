@@ -1,21 +1,24 @@
 import SwiftUI
 
-/// The version list for one app.
-///
-/// Apple has no version endpoint: the identifiers come back inside the
-/// download-product response, so opening this sheet performs that request and
-/// keeps only the metadata.
+@MainActor
 struct VersionListView: View {
     let app: StoreApp
     var onPick: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.appLocalization) private var localization
+    @StateObject private var resolver: VersionResolver
     @State private var versions: AppStoreClient.VersionList?
-    /// Resolved marketing versions, filled in as rows appear.
-    @State private var titles: [String: String] = [:]
     @State private var errorText: String?
     @State private var loading = true
+
+    init(app: StoreApp, onPick: @escaping (String) -> Void) {
+        self.app = app
+        self.onPick = onPick
+        _resolver = StateObject(wrappedValue: VersionResolver { identifier in
+            await AppSession.shared.versionString(for: app, versionID: identifier)
+        })
+    }
 
     var body: some View {
         NavigationView {
@@ -27,41 +30,7 @@ struct VersionListView: View {
                     EmptyStateView(title: localization.text("common_failed"), systemImage: "exclamationmark.triangle",
                                    detail: errorText)
                 } else if let versions {
-                    List {
-                        ForEach(ordered(versions), id: \.self) { identifier in
-                            // Tapping always starts that version's download, in
-                            // history as well: the list is the only place a
-                            // specific build can be chosen, and doing nothing on
-                            // tap made it look broken.
-                            Button {
-                                onPick(identifier)
-                                dismiss()
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        // The marketing version is what a person
-                                        // recognises; the identifier is the only
-                                        // value a caller can use, so it stays
-                                        // visible underneath.
-                                        // A blank keeps the line's height, so the
-                                        // identifier does not jump down when the
-                                        // version arrives.
-                                        Text(titles[identifier] ?? " ")
-                                            .foregroundColor(.primary)
-                                        Text(identifier)
-                                            .font(.caption)
-                                            .foregroundColor(.secondary)
-                                    }
-                                    Spacer()
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            // Resolved when the row is reached, not when the sheet
-                            // opens: a long history should cost nothing until it is
-                            // scrolled through.
-                            .onAppear { enqueue(identifier) }
-                        }
-                    }
+                    history(versions)
                 }
             }
             .navigationTitle(localization.text("alert_version_history"))
@@ -74,50 +43,53 @@ struct VersionListView: View {
         }
         .navigationViewStyle(.stack)
         .task { await load() }
+        .onDisappear { resolver.stop() }
     }
 
-    /// Rows waiting for their version. The most recent arrival is served first: after
-    /// scrolling, what is on screen is what is being waited on, not whatever was
-    /// queued before the scroll.
-    @State private var queue: [String] = []
-    @State private var inFlight = 0
-
-    /// Two at a time. One left the list crawling; more than two put enough signed
-    /// requests in flight to make the sheet stutter.
-    private let workers = 2
-
-    private func enqueue(_ identifier: String) {
-        guard titles[identifier] == nil, !queue.contains(identifier) else { return }
-
-        queue.insert(identifier, at: 0)
-        pump()
-    }
-
-    private func pump() {
-        while inFlight < workers, let next = queue.first {
-            queue.removeFirst()
-            inFlight += 1
-
-            Task {
-                let version = await AppSession.shared.versionString(for: app, versionID: next)
-
-                if let version {
-                    titles[next] = version
+    private func history(_ list: AppStoreClient.VersionList) -> some View {
+        GeometryReader { viewport in
+            List {
+                ForEach(ordered(list), id: \.self) { identifier in
+                    Button {
+                        onPick(identifier)
+                        dismiss()
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(resolver.titles[identifier] ?? " ")
+                                    .foregroundColor(.primary)
+                                Text(identifier)
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .background(GeometryReader { row in
+                        Color.clear.preference(key: VersionRowFrames.self,
+                                               value: [identifier: row.frame(in: .named("versionViewport"))])
+                    })
+                    .onDisappear { resolver.removeVisible(identifier) }
                 }
-
-                inFlight -= 1
-                pump()
+            }
+            .coordinateSpace(name: "versionViewport")
+            .onPreferenceChange(VersionRowFrames.self) { frames in
+                // List preloads cells outside the screen. Geometry, rather than
+                // onAppear, decides which rows should spend a request slot.
+                let bounds = CGRect(origin: .zero, size: viewport.size)
+                let visible = frames.filter { $0.value.intersects(bounds) && $0.value.height > 0 }
+                    .sorted { $0.value.minY < $1.value.minY }.map(\.key)
+                resolver.updateVisible(visible)
             }
         }
     }
 
-    /// Newest first: the latest identifier, then the rest by descending id, which is
-    /// chronological -- Apple increments these as builds ship.
     private func ordered(_ list: AppStoreClient.VersionList) -> [String] {
-        list.identifiers.sorted { left, right in
+        Set(list.identifiers).sorted { left, right in
+            if left == right { return false }
             if left == list.latest { return true }
             if right == list.latest { return false }
-
             return (Int64(left) ?? 0) > (Int64(right) ?? 0)
         }
     }
@@ -125,12 +97,23 @@ struct VersionListView: View {
     private func load() async {
         loading = true
         errorText = nil
+        resolver.seed(AppSession.shared.cachedVersionTitles(for: app))
         defer { loading = false }
         do {
             versions = try await AppSession.shared.versions(for: app)
+            try Task.checkCancellation()
+            resolver.seed(AppSession.shared.cachedVersionTitles(for: app))
         } catch {
+            guard !Task.isCancelled else { return }
             errorText = error.localizedDescription
             AppLog.error("version lookup failed: " + error.localizedDescription, .download)
         }
+    }
+}
+
+private struct VersionRowFrames: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, latest in latest }
     }
 }

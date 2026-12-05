@@ -11,9 +11,11 @@ What a build carries, what the numbers in it mean, and which of them anything ac
 | `MARKETING_VERSION` | `app/project.yml`, edited by hand | the release number |
 | `CURRENT_PROJECT_VERSION` | `github.run_number`, passed to `xcodebuild` | build identity |
 
-`MARKETING_VERSION` stays a decision. Nothing bumps it automatically, and the rebuild has not settled whether it continues upstream DLiPA's numbering — which is the same reason there is no `CHANGELOG.md` yet.
+The rebuild starts its own release sequence at `1.0.0`. `MARKETING_VERSION` is edited deliberately; CI continues to assign increasing build numbers, including when moving from the earlier `1.4.1` candidates to `1.0.0`. The bundle identifier stays `com.a23bc.dliparebuild`, preserving the installed app's data container during a TrollStore replacement.
 
-`CURRENT_PROJECT_VERSION` used to matter at runtime: the kbsync cache was cleared by `CFBundleVersion + "/" + CFBundleShortVersionString`, and since the bundle version is the CI run number, every new build threw the blob away and paid for a regeneration before its first download. The app now compares `CFBundleShortVersionString` alone. The field still changes on every run and still appears in the bundle; nothing reads it.
+Kbsync cache compatibility is tracked by `KBSyncCachePolicy.revision`, independently of both bundle version fields. Revision 1 adopts the known `1.4.1` candidate cache without regeneration; unknown older caches and explicit schema mismatches are cleared. Increment that revision when the guest/blob assumptions change. Identity resets and actual rejected blobs still use their existing invalidation paths.
+
+Resolved historical version titles have a separate `version-titles-v1.json` cache under Caches. It contains only app IDs, external version IDs and successful labels. Opening a history seeds labels from both that cache and the list response; the viewport schedules remaining work and cancels offscreen requests. The Go bridge prepares the original Store body/proof, then URLSession performs the cancellable network wait outside the guest lock. No metadata read stores sinfs or package metadata.
 
 ## The artifact
 

@@ -507,6 +507,15 @@ final class AppStoreClient {
         return capturedCookieValues["X-Token"] ?? ""
     }
 
+    /// A cancelled row cancels URLSession immediately; no guest lock spans the network wait.
+    func sendVersionRequest(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await session.data(for: request, delegate: VersionRedirectBlocker())
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw StoreError.httpError(-1, "no response") }
+        captureCookies(from: http)
+        return (data, http)
+    }
+
     // MARK: - Search
 
     /// Searches the public catalogue.
@@ -549,35 +558,7 @@ final class AppStoreClient {
         let latest: String?
         /// Every version it still lists.
         let identifiers: [String]
-    }
-
-    /// The marketing version of one build, e.g. "14.30.1".
-    ///
-    /// The version list only carries identifiers, so the label behind each row has
-    /// to be fetched: one signed download-product request per id, which is cheap --
-    /// it reads songList metadata and never touches the encoder.
-    func versionString(appId: String,
-                       externalVersionId: String,
-                       guid: String,
-                       account: Account,
-                       bag: StoreBag,
-                       signer: SAPSigner) async throws -> String? {
-        let plist = try await downloadProduct(appId: appId,
-                                              externalVersionId: externalVersionId,
-                                              guid: guid,
-                                              account: account,
-                                              bag: bag,
-                                              signer: signer,
-                                              purpose: .metadata)
-
-        let songs = plist["songList"] as? [[String: Any]]
-        let metadata = songs?.first?["metadata"] as? [String: Any]
-
-        if let short = metadata?["bundleShortVersionString"] as? String, !short.isEmpty {
-            return short
-        }
-
-        return nil
+        let titles: [String: String]
     }
 
     /// Lists the versions available for an app, acquiring a licence if Apple
@@ -651,7 +632,7 @@ final class AppStoreClient {
 
         AppLog.info("versions for " + appId + ": " + String(identifiers.count)
                     + ", latest " + (latest ?? "unknown"), .download)
-        return VersionList(latest: latest, identifiers: identifiers)
+        return VersionList(latest: latest, identifiers: identifiers, titles: VersionMetadata.titles(in: songList))
     }
 
     /// Requests a download and returns its URL.
@@ -1322,48 +1303,13 @@ final class AppStoreClient {
 
     // MARK: - Licence
 
-    /// One shape of the buy request: where it goes and which token it carries.
-    ///
-    /// The reference request (ipatool, pkg/appstore/appstore_purchase.go) is the
-    /// right URL and the wrong credential: it sends acc.PasswordToken, and the
-    /// store answered 2034 ExpiredPasswordToken for that on this account while
-    /// accepting the mz_at0_fr cookie on the same request. The shape is kept as a
-    /// value so the log can name which one answered.
-    private struct LicenceShape {
-        let label: String
-        let url: URL
-        let token: String
-    }
+    private typealias LicenceShape = LicenceRequestPlan.Shape
 
-    /// The fields of a buy response this client acts on.
-    private struct LicenceReply {
-        let status: Int
-        let failure: String
-        let message: String
-        let docType: String
-        let jingleStatus: Int
-    }
+    private typealias LicenceReply = LicenceRequestPlan.Reply
 
-    /// Attaches a free licence for an app to the account.
-    ///
-    /// Copied from ipatool (pkg/appstore/appstore_purchase.go), including the
-    /// part that is easy to get wrong:
-    ///
-    ///     if res.StatusCode == http.StatusInternalServerError {
-    ///         return ErrLicenseAlreadyExists
-    ///     }
-    ///
-    /// A 500 from buyProduct means the licence is already there. Treating it as
-    /// a failure is why this loop kept reporting "licence required" after a
-    /// purchase that had actually worked. The same 500 is also what a host that
-    /// never accepted the request answers, so it is believed here only when no
-    /// shape confirms anything better.
-    /// Called when the store retires the session's token (2034).
-    ///
-    /// The client cannot renew a session by itself -- no password, no bag -- so
-    /// the session layer signs in again and hands back the account that came of
-    /// it. This is upstream's flow: `ErrPasswordTokenExpired` is answered with a
-    /// fresh Login before the request is retried (cmd/download.go:55).
+    /// The session layer can renew credentials once after a token refusal.
+    /// Only an explicit purchaseSuccess/status 0 or licence-already-present
+    /// response confirms ownership; a bare HTTP 500 does not.
     var refreshAccount: (@Sendable (Account) async -> Account?)?
 
     /// Attaches a free licence for an app to the account, renewing the session
@@ -1408,7 +1354,6 @@ final class AppStoreClient {
         // is the actionable verdict, and the shapes after it answer something
         // vaguer that would otherwise hide it.
         var sessionExpired: Error?
-        var sawFiveHundred = false
         nextShape: for shape in shapes {
             var reply: LicenceReply
             do {
@@ -1460,7 +1405,7 @@ final class AppStoreClient {
                 // X-Token goes out at all. Every other code is the store's verdict
                 // on the purchase itself.
                 let aboutToken = ["signInRequired", "passwordTokenExpired",
-                                  "deviceVerificationFailed", "2002", "2034", "2083"]
+                                  "deviceVerificationFailed", "2002", "2034", "2042", "2083"]
                     .contains(reply.failure)
                     || reply.message.lowercased().contains("password")
 
@@ -1479,18 +1424,8 @@ final class AppStoreClient {
                 continue nextShape
             }
 
-            // The mapping ipatool relies on, and in its order: a body that names
-            // a failure is read before the bare status is. 500 with nothing in it
-            // is "the licence already exists" -- but it is also what a host that
-            // never accepted the request answers, so this pass keeps probing and
-            // believes it only if nothing else answers.
-            if reply.status == 500 {
-                AppLog.info("buyProduct " + shape.label + " answered 500 with no failure "
-                            + "code; per ipatool that means the licence already exists",
-                            .download)
-                sawFiveHundred = true
-                lastError = StoreError.failureType("licence-unconfirmed",
-                                                   "HTTP 500 from " + shape.label)
+            if reply.status != 200 {
+                lastError = StoreError.httpError(reply.status, "purchase not confirmed by " + shape.label)
                 continue nextShape
             }
 
@@ -1500,7 +1435,7 @@ final class AppStoreClient {
             // MZCommerce.SystemError and "Unable to process your request" was
             // reported as "licence granted" -- and the download then retried
             // against a licence that had never been issued.
-            if reply.docType == "purchaseSuccess", reply.jingleStatus == 0 {
+            if reply.purchaseConfirmed {
                 AppLog.info("licence granted via " + shape.label, .download)
                 return
             }
@@ -1516,71 +1451,18 @@ final class AppStoreClient {
             throw sessionExpired
         }
 
-        if sawFiveHundred {
-            // Nothing confirmed the purchase, but a 500 is ipatool's "the licence
-            // is already there". Returning lets the download be the judge instead
-            // of failing a purchase that may well have gone through.
-            AppLog.warn("no shape confirmed the purchase; a 500 says the licence exists",
-                        .download)
-            return
-        }
-
         throw lastError ?? StoreError.failureType("purchase", "no purchase response")
     }
 
-    /// Posts one buy request and reads the fields the store reports.
-    ///
-    /// The payload is field for field what appstore_purchase.go sends, and the
-    /// User-Agent is the 2.18 one backend.go switches to for "purchase". Nothing
-    /// is signed: the reference does not sign this call, and a signed copy of the
-    /// same request was answered 400 on the device.
-    ///
-    /// A previous version swapped buyWithoutAuthorization for the 2042 dialog's
-    /// hasBeenAuthedForBuy and added creditDisplay and serialNumber from the
-    /// dialog's buyParams; the store answered 200 with MZCommerce.SystemError,
-    /// "Unable to process your request". The dialog's buyParams describe a
-    /// different operation than this endpoint takes.
+    /// Sends the reference purchase envelope or a cookie-backed fallback.
     private func sendBuy(shape: LicenceShape,
                          pricing: String,
                          appId: String,
                          guid: String,
                          account: Account) async throws -> LicenceReply {
-        var request = URLRequest(url: shape.url)
-        request.httpMethod = "POST"
-        request.setValue("application/x-apple-plist", forHTTPHeaderField: "Content-Type")
-        // The purchase operation is the one place upstream departs from the
-        // default agent: backend.go switches to 2.18 for "purchase".
-        request.setValue(Self.downloadUserAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(account.dsid, forHTTPHeaderField: "iCloud-DSID")
-        request.setValue(account.dsid, forHTTPHeaderField: "X-Dsid")
-        request.setValue(account.storefront, forHTTPHeaderField: "X-Apple-Store-Front")
-        // An empty token is a shape of its own: the request then relies on the
-        // session cookie alone, which is what the download endpoint ended up
-        // needing.
-        if !shape.token.isEmpty {
-            request.setValue(shape.token, forHTTPHeaderField: "X-Token")
-        }
-        if !capturedCookieHeader.isEmpty {
-            request.setValue(capturedCookieHeader, forHTTPHeaderField: "Cookie")
-        }
-
-        let payload: [String: Any] = [
-            "appExtVrsId": "0",
-            "hasAskedToFulfillPreorder": "true",
-            "buyWithoutAuthorization": "true",
-            "hasDoneAgeCheck": "true",
-            "guid": guid,
-            "needDiv": "0",
-            "origPage": "Software-" + appId,
-            "origPageLocation": "Buy",
-            "price": "0",
-            "pricingParameters": pricing,
-            "productType": "C",
-            // Integer, as ipatool sends it.
-            "salableAdamId": Int64(appId) ?? 0,
-        ]
-        request.httpBody = try PropertyListSerialization.data(fromPropertyList: payload,
-                                                              format: .xml, options: 0)
+        let request = try shape.request(appID: appId, guid: guid, dsid: account.dsid,
+                                        storefront: account.storefront, pricing: pricing,
+                                        userAgent: Self.downloadUserAgent)
 
         let (data, response) = try await sendUnsigned(request)
         let status = response.statusCode
@@ -1592,13 +1474,7 @@ final class AppStoreClient {
                         + Self.responseDetail(from: data), .download)
         }
 
-        let plist = (try? PropertyListSerialization.propertyList(
-            from: data, options: [], format: nil)) as? [String: Any] ?? [:]
-        return LicenceReply(status: status,
-                            failure: plist["failureType"] as? String ?? "",
-                            message: plist["customerMessage"] as? String ?? "",
-                            docType: plist["jingleDocType"] as? String ?? "",
-                            jingleStatus: plist["status"] as? Int ?? 0)
+        return LicenceReply(status: status, data: data)
     }
 
     /// The four things the store reports through one field, named apart: sign in
@@ -1630,68 +1506,22 @@ final class AppStoreClient {
         return StoreError.failureType(failure, message)
     }
 
-    /// The shape the store accepts, and two fallbacks for accounts that never
-    /// captured the cookie it needs.
-    ///
-    /// One request settled this on the device (2026-11-06 04:53):
-    ///
-    ///     POST https://p47-buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/buyProduct
-    ///     X-Token: the value of the mz_at0_fr-<dsid> cookie
-    ///
-    ///     -> jingleDocType purchaseSuccess, status 0
-    ///
-    /// It is conclusive rather than lucky because the other credentials were
-    /// refused by the same request, each with its own code: mz_at_ssl-<dsid>
-    /// answered 2002 MZCommerce.BadPasswordToken, the 52 character passwordToken
-    /// answered 2034 ExpiredPasswordToken, and sending no header at all answered
-    /// 2083 "sign in". The bag's MZBuy path answers MZCommerce.SystemError
-    /// whatever it is given, which is why the reference path is the one used.
+    /// Keep the native passwordToken on the reference purchase endpoint. The
+    /// previous matrix only sent it to MZBuy, which answered SystemError, while
+    /// the reference endpoint only received the frontend cookie (2002).
     private func licenceShapes(account: Account, bag: StoreBag) -> [LicenceShape] {
-        let podHost = (account.pod.isEmpty ? "" : "p" + account.pod + "-")
-            + "buy.itunes.apple.com"
+        let podHost = (account.pod.isEmpty ? "" : "p" + account.pod + "-") + "buy.itunes.apple.com"
         let bagPath = Self.moved(bag.buyProduct
-            ?? ("https://buy.itunes.apple.com/WebObjects/MZBuy.woa/wa/buyProduct"),
-            onto: podHost)
-        let referencePath = Self.moved("/WebObjects/MZFinance.woa/wa/buyProduct",
-                                       onto: podHost)
-
-        // The account's own store cookie, which is the credential the store
-        // actually checks for a buy. Apple also sets an unscoped `mz_at0_fr`, and
-        // an account signed in before the jar was captured per-DSID may only have
-        // that one. Lengths only -- this is a session credential.
-        let frontendToken = capturedCookieValues["mz_at0_fr-" + account.dsid]
+            ?? "https://buy.itunes.apple.com/WebObjects/MZBuy.woa/wa/buyProduct", onto: podHost)
+        let referencePath = Self.moved("/WebObjects/MZFinance.woa/wa/buyProduct", onto: podHost)
+        guard let reference = try? Self.trustedEndpoint(referencePath),
+              let bagURL = try? Self.trustedEndpoint(bagPath) else { return [] }
+        let frontend = capturedCookieValues["mz_at0_fr-" + account.dsid]
             ?? capturedCookieValues["mz_at0_fr"] ?? ""
-
-        AppLog.info("buyProduct credential: mz_at0_fr " + String(frontendToken.count)
-                    + " chars, fallback sessionToken "
-                    + String(account.sessionToken.count)
-                    + ", dsid " + Self.masked(account.dsid), .download)
-
-        let candidates: [(label: String, endpoint: String, token: String)] = [
-            ("reference/mzAt0Fr", referencePath, frontendToken),
-            ("bag/mzAt0Fr", bagPath, frontendToken),
-            ("bag/sessionToken", bagPath, account.sessionToken),
-        ]
-
-        var shapes: [LicenceShape] = []
-        var seen: Set<String> = []
-
-        for candidate in candidates {
-            // An empty credential is the shape that already measured 2083 "sign
-            // in", no matter the path. Dropped here rather than deduped by
-            // accident, which is how it slipped through once.
-            guard !candidate.token.isEmpty,
-                  let url = try? Self.trustedEndpoint(candidate.endpoint) else { continue }
-
-            let key = url.absoluteString + "\u{0}" + candidate.token
-            guard !seen.contains(key) else { continue }
-
-            seen.insert(key)
-            shapes.append(LicenceShape(label: candidate.label, url: url,
-                                       token: candidate.token))
-        }
-
-        return shapes
+        return LicenceRequestPlan.shapes(reference: reference, bag: bagURL,
+                                         passwordToken: account.passwordToken,
+                                         sessionToken: account.sessionToken,
+                                         frontendToken: frontend, cookie: capturedCookieHeader)
     }
 
     /// The `ent/download` round trip, acquring a licence first if Apple says

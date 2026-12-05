@@ -43,6 +43,16 @@ type EntDownloadInput struct {
 	// AnisetteState is the provisioned Store state; the request carries its
 	// AMD proof, as the reference's sendEntDownloadRequest does.
 	AnisetteState []byte
+	// PrepareOnly exports a metadata request for a cancellable caller transport.
+	// The guest lock protects encoding and proof generation, never its HTTP wait.
+	PrepareOnly bool
+}
+
+type PreparedVersionRequest struct {
+	URL     string            `json:"url"`
+	Method  string            `json:"method"`
+	Headers map[string]string `json:"headers"`
+	Body    []byte            `json:"bodyBase64"`
 }
 
 // EntDownloadResult is the answer, parsed only as far as the caller needs.
@@ -54,7 +64,8 @@ type EntDownloadResult struct {
 	URL string `json:"url,omitempty"`
 	// Body is the raw plist, so the Swift side can read whatever else it wants
 	// without this layer having to model the whole schema.
-	Body string `json:"body"`
+	Body            string                  `json:"body"`
+	PreparedRequest *PreparedVersionRequest `json:"preparedRequest,omitempty"`
 }
 
 // EntDownload runs one ent/download request through the Store's own encoder.
@@ -90,6 +101,9 @@ func (s *Signer) EntDownload(image []byte, input EntDownloadInput) (string, erro
 
 //nolint:cyclop // one linear request; splitting it would only move the sequence elsewhere
 func (s *Signer) entDownload(image []byte, input EntDownloadInput) (EntDownloadResult, error) {
+	if input.PrepareOnly && (input.Purpose != "metadata" || input.ExternalVersionID == "" || input.AppID <= 0) {
+		return EntDownloadResult{}, errors.New("version preparation requires a metadata request and explicit product/version IDs")
+	}
 	if s == nil || s.machine == nil {
 		return EntDownloadResult{}, fmt.Errorf("ent download: no machine")
 	}
@@ -340,6 +354,16 @@ func (s *Signer) entDownload(image []byte, input EntDownloadInput) (EntDownloadR
 		for key, value := range proof {
 			headers.Set(key, value)
 		}
+	}
+
+	if input.PrepareOnly {
+		fields := make(map[string]string, len(headers))
+		for name := range headers {
+			fields[name] = headers.Get(name)
+		}
+		return EntDownloadResult{PreparedRequest: &PreparedVersionRequest{
+			URL: url, Method: method, Headers: fields, Body: body,
+		}}, nil
 	}
 
 	client := &http.Client{Timeout: 60 * time.Second}

@@ -29,6 +29,7 @@ final class AppSession: ObservableObject {
     private let client = AppStoreClient()
     private var signer: SAPSigner?
     private var bag: StoreBag?
+    private let versionTitles = VersionTitleCache()
 
     /// The account the app is currently acting as.
     var activeAccount: StoreAccount? {
@@ -81,7 +82,7 @@ final class AppSession: ObservableObject {
             let (_, bag, signer) = try await ensureSession()
             guard let endpoint = bag.authenticateAccount else { return nil }
 
-            AppLog.info("licence: the store retired this session's token; "
+            AppLog.info("licence: refreshing after a credential refusal; "
                         + "signing in again", .auth)
             let fresh = try await client.authenticate(email: stale.email,
                                                       password: password,
@@ -708,29 +709,46 @@ func diagnosticKBSync() async -> String {
     /// The versions Apple still lists for an app, newest first.
     func versions(for app: StoreApp) async throws -> AppStoreClient.VersionList {
         let (account, bag, signer) = try await ensureSession()
-        return try await client.listVersions(appId: String(app.trackId),
-                                             guid: hardware.guid,
-                                             account: account.asAccount(),
-                                             bag: bag,
-                                             signer: signer)
+        try Task.checkCancellation()
+        let list = try await client.listVersions(appId: String(app.trackId),
+                                                 guid: hardware.guid,
+                                                 account: account.asAccount(),
+                                                 bag: bag, signer: signer)
+        versionTitles.store(list.titles, appID: String(app.trackId))
+        return list
     }
 
-    /// Resolves one build's marketing version, for the version list's rows.
-    func versionString(for app: StoreApp, versionID: String) async -> String? {
-        guard let (account, bag, signer) = try? await ensureSession() else { return nil }
+    func cachedVersionTitles(for app: StoreApp) -> [String: String] {
+        versionTitles.titles(appID: String(app.trackId))
+    }
 
-        return try? await client.versionString(appId: String(app.trackId),
-                                               externalVersionId: versionID,
-                                               guid: hardware.guid,
-                                               account: account.asAccount(),
-                                               bag: bag,
-                                               signer: signer)
+    /// Successful labels survive reopening the list and relaunching the app.
+    func versionString(for app: StoreApp, versionID: String) async -> String? {
+        let appID = String(app.trackId)
+        if let cached = versionTitles.titles(appID: appID)[versionID] { return cached }
+        do {
+            try Task.checkCancellation()
+            let (account, bag, signer) = try await ensureSession()
+            try Task.checkCancellation()
+            let title = try await client.versionString(appId: appID, externalVersionId: versionID,
+                                                       guid: hardware.guid, account: account.asAccount(),
+                                                       bag: bag, signer: signer)
+            try Task.checkCancellation()
+            if let title, !title.isEmpty {
+                versionTitles.store([versionID: title], appID: appID)
+                return title
+            }
+        } catch {
+            if !Task.isCancelled {
+                AppLog.warn("version metadata " + versionID + " failed: " + error.localizedDescription, .download)
+            }
+        }
+        return nil
     }
 
     /// Asks the store for this app's licence and reports what it said.
     ///
-    /// No engine: buyProduct is a plain request, which is why this can answer in
-    /// seconds instead of the minutes an ent/download costs.
+    /// The purchase itself is a plain request using the current Store credentials.
     func acquireLicence(for app: StoreApp) async -> String {
         await acquireLicenceResult(for: app).message
     }

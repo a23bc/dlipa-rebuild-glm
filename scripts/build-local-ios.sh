@@ -70,6 +70,7 @@ checks() {
     run_repo_shell check-ios15-apis.sh
     python3 scripts/check-localizations.py
     swiftlint lint --quiet --config .swiftlint.yml --reporter xcode app probeapp
+    bash scripts/test-swift-models.sh
     # Live tests contact Apple and need separately staged assets. Toolchain
     # checks must not silently become authentication or signing experiments.
     (cd sapbridge && env -u GOOS -u GOARCH -u CGO_LDFLAGS go vet ./...)
