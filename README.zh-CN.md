@@ -8,7 +8,7 @@ DLiPA 失效，是因为 Apple 现在要求 App Store 私有 API 请求携带 `X
 
 下载在后台运行：点一下立刻返回，进度在 Downloads 页，模拟的 Store runtime 干活期间应用照常可用。这个 runtime 现在打开大约一秒；以前要一分半，当初那句「应用照常可用」就是冲着它说的。
 
-**不需要 Apple 开发者账号。** IPA 已封装但没有证书签名，用你自己的 Apple ID 通过 AltStore 或 Sideloadly 签一次即可——与原版 DLiPA 的 README 推荐的是同一套流程。
+**安装目标：arm64、iOS 15.0 及以上，并使用兼容系统上的 TrollStore。** 不需要 Apple 开发者账号。IPA 使用运行时所需权限做伪签名；最低 iOS 版本不代表 TrollStore 支持所有更新的系统。
 
 ---
 
@@ -124,10 +124,12 @@ DLiPA 失效，是因为 Apple 现在要求 App Store 私有 API 请求携带 `X
 
 从工作流运行里下载 `DLiPARebuild-<digest>.ipa`——文件名带一段二进制摘要，所以旧副本不会被当成当前构建（或某个 release）。然后：
 
-- **AltStore** — My Apps 页，点 +，选择 IPA，用你的 Apple ID 登录
-- **Sideloadly** — 把 IPA 拖进去，登录
+- **TrollStore** — 在 TrollStore 中打开 IPA 并安装。这是真机验证使用的安装环境。
+- **AltStore / Sideloadly** — 重新签名后的功能尚未验证。重签会替换权限，安装成功也不能说明模拟运行时可以正常工作。
 
-免费 Apple ID 的证书 7 天到期，每周重签一次；付费开发者账号是一年。
+首次使用时，应用会请求许可，直接从 Apple 获取运行时资源；IPA 本身不包含这些文件。当前候选版在资源缓存完全为空时的流程仍需真机验收。
+
+正式发布前，请按[候选版验收清单](docs/release-candidate.md)测试同一个 IPA，并把 BuildID、IPA 校验值与结果一同记录。
 
 ---
 
@@ -141,7 +143,7 @@ DLiPA 失效，是因为 Apple 现在要求 App Store 私有 API 请求携带 `X
 * 不支持购买，因此账号本来就不拥有的应用下载不了。这里只负责下载，不负责买。
 * store runtime 每个进程只打开一次，而且属于一个账号，所以同一次启动里换第二个账号会被直接拒绝而不是服务——今天的变通办法是重启应用。打开本身现在约一秒（架构文档记着它过去要多少，以及为什么）。
 
-原版应用的 100 个 Objective-C 类、12 种本地化、CocoaHTTPServer 安装流程和 SSZipArchive 打包没有复刻；源码从未公开，只有编译好的 IPA。
+重建版使用 SwiftUI 界面、14 种本地化，以及独立的 Go 下载、封包和安装辅助实现。原版 Objective-C 实现没有复刻；其源码从未公开，只有编译好的 IPA。
 
 ## 许可
 

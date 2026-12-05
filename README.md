@@ -8,7 +8,7 @@ DLiPA stopped working because Apple now requires App Store private-API requests 
 
 Downloads run in the background: starting one returns immediately, progress is on the Downloads tab, and the app stays usable while the emulated Store runtime works. Opening that runtime takes about a second on device now; it used to take a minute and a half, which is what "the app stays usable" was originally a promise about.
 
-**No Apple Developer account is required.** The IPA is sealed but not signed with a certificate, and you sign it with your own Apple ID using AltStore or Sideloadly — the same flow the original DLiPA README recommended.
+**Installation target: arm64 iOS 15.0 or later, using TrollStore on a compatible system.** No Apple Developer account is required. The IPA is pseudo-signed with the entitlements used by the runtime. The minimum iOS version alone does not mean TrollStore supports every newer system.
 
 ---
 
@@ -124,10 +124,12 @@ Run it manually from the Actions tab with **Run workflow**.
 
 Download the `DLiPARebuild-<digest>.ipa` artifact from the workflow run - the name carries a short digest of the binary, so a stale copy cannot be mistaken for the current build (or a release), then:
 
-- **AltStore** — My Apps tab, tap +, choose the IPA, sign in with your Apple ID
-- **Sideloadly** — drag the IPA in, sign in
+- **TrollStore** — open the IPA in TrollStore and install it. This is the installation environment used for the device tests.
+- **AltStore / Sideloadly** — functionality after re-signing has not been verified. Re-signing replaces entitlements, so installation alone does not establish that the emulated runtime works.
 
-Free Apple IDs get a 7-day certificate, so re-sign weekly. A paid developer account lasts a year.
+On first use, the app asks permission to fetch its Apple runtime resources directly from Apple. These resources are not included in the IPA. A fully empty resource cache still needs device acceptance testing for the current candidate.
+
+Before a formal release, test the exact candidate using [the acceptance checklist](docs/release-candidate.md). Record its BuildID and IPA checksum alongside the results.
 
 ---
 
@@ -141,7 +143,7 @@ Known gaps, in the order they are likely to matter:
 * purchases, and therefore apps the account does not already own, are not supported. This downloads, not buys.
 * the store runtime is opened once per process and belongs to one account, so a second account in the same launch is refused rather than served — restarting the app is the workaround today. The open itself takes about a second (the architecture note records what it used to cost, and why).
 
-The original app's 100 Objective-C classes, 12 localisations, CocoaHTTPServer install flow and SSZipArchive packaging are not reproduced; the source was never published, only the compiled IPA.
+The rebuild uses a SwiftUI interface with 14 localizations and its own Go download, packaging and install helpers. The original app's Objective-C implementation is not reproduced; its source was never published, only the compiled IPA.
 
 ## Licence
 
