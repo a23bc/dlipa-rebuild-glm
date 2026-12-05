@@ -2,7 +2,7 @@
 
 updated: 2026-12-05
 
-本轮把 `refactor/upstream-login` 的 `a97feb24` 作为功能基线，合入 `release/prep` 和 `fix/log-no-credentials`。发版准备分支的设置、账号分组和等待窗已有更新实现，合并时保留当前本地化、等待窗生命周期修复和完整图标资源。最终提交以 IPA 内的 BuildID 为准。
+本轮把 `refactor/upstream-login` 的 `a97feb24` 作为功能基线，合入 `release/prep`、`fix/log-no-credentials` 和 `fix/authenticate-no-content`。发版准备分支的设置、账号分组和等待窗已有更新实现，合并时保留当前本地化、等待窗生命周期修复和完整图标资源。日志修复保留凭据长度、移除 token 前缀，并补上设备身份日志清理；空响应修复为旧登录兜底提供明确错误。最终提交以 IPA 内的 BuildID 为准。
 
 旧的 `probe/*`、`test/credentials-and-pregeneration`、`fix/auth-2fa-attempt-sequence` 和 `feat/anisette-login` 包含旧登录方案与实验开关，不整支合入候选版。当前 native 登录与资源实现已经使用后续代码；探测分支的成功不能自动算作本包成功。
 
