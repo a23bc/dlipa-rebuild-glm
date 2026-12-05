@@ -203,6 +203,10 @@ func prepareVersionRequest(json: String) throws -> String {
     try bridge.prepareVersionRequest(json)
 }
 
+func purchaseOnce(json: String) throws -> String {
+    try bridge.purchaseOnce(json)
+}
+
 func storeSmoke(dsid: String, token: String, storefront: String, entEndpoint: String, cookieHeader: String) throws -> String {
     try bridge.storeSmoke(dsid, token: token, storefront: storefront, entEndpoint: entEndpoint, cookieHeader: cookieHeader)
 }

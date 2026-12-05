@@ -81,7 +81,7 @@ final class AppStoreClient {
     /// a User-Agent, so it is what the reference implementation sends on the
     /// classic download. Ours went out as whatever URLSession stamps on it
     /// (DLiPARebuild/… CFNetwork/…), which is a client Apple has never seen.
-    /// The purchase operation is the one exception upstream: it uses 2.18.
+    /// Native purchases use the same Configurator agent as native sign-in.
     static let storeUserAgent =
         "Configurator/2.17 (Macintosh; OS X 15.2; 24C5089c) AppleWebKit/0620.1.16.11.6"
 
@@ -1303,25 +1303,23 @@ final class AppStoreClient {
 
     // MARK: - Licence
 
-    private typealias LicenceShape = LicenceRequestPlan.Shape
-
-    private typealias LicenceReply = LicenceRequestPlan.Reply
-
     /// The session layer can renew credentials once after a token refusal.
     /// Only an explicit purchaseSuccess/status 0 or licence-already-present
     /// response confirms ownership; a bare HTTP 500 does not.
     var refreshAccount: (@Sendable (Account) async -> Account?)?
 
     /// Attaches a free licence for an app to the account, renewing the session
-    /// once if the store says its token has been retired.
+    /// once if the store rejects the purchase credential.
+    @discardableResult
     func acquireLicense(appId: String,
                         guid: String,
                         account: Account,
                         bag: StoreBag,
-                        signer: SAPSigner) async throws {
+                        signer: SAPSigner) async throws -> Account {
         do {
             try await purchaseLicence(appId: appId, guid: guid, account: account,
                                       bag: bag, signer: signer)
+            return account
         } catch let error as StoreError {
             guard case .failureType(let type, _) = error,
                   type == "licence-session-expired",
@@ -1332,149 +1330,51 @@ final class AppStoreClient {
 
             AppLog.info("licence: retrying with the account the new sign-in produced",
                         .download)
-            try await purchaseLicence(appId: appId, guid: guid, account: fresh,
-                                      bag: bag, signer: signer)
-        }
-    }
-
-    /// The buy itself, in every shape the account's credentials allow.
-    private func purchaseLicence(appId: String,
-                        guid: String,
-                        account: Account,
-                        bag: StoreBag,
-                        signer: SAPSigner) async throws {
-        let shapes = licenceShapes(account: account, bag: bag)
-        AppLog.info("buyProduct: " + String(shapes.count) + " shapes for " + appId
-                    + " (storefront "
-                    + (account.storefront.isEmpty ? "none" : account.storefront)
-                    + ", pod " + (account.pod.isEmpty ? "none" : account.pod) + ")", .download)
-
-        var lastError: Error?
-        // Kept apart from lastError: a shape that was refused over its credential
-        // is the actionable verdict, and the shapes after it answer something
-        // vaguer that would otherwise hide it.
-        var sessionExpired: Error?
-        nextShape: for shape in shapes {
-            var reply: LicenceReply
             do {
-                reply = try await sendBuy(shape: shape, pricing: "STDQ",
-                                          appId: appId, guid: guid, account: account)
-                // A gateway error is Apple's edge, not a verdict. It cost a whole
-                // run once -- the reference shape answered 504, the two fallbacks
-                // answered their usual SystemError, and the app reported "unable
-                // to process your request" for a credential that had worked ten
-                // minutes earlier.
-                if Self.transientGatewayStatus.contains(reply.status) {
-                    AppLog.warn("buyProduct " + shape.label + " answered HTTP "
-                                + String(reply.status) + "; retrying once", .download)
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    reply = try await sendBuy(shape: shape, pricing: "STDQ",
-                                              appId: appId, guid: guid, account: account)
+                try await purchaseLicence(appId: appId, guid: guid, account: fresh,
+                                          bag: bag, signer: signer)
+                return fresh
+            } catch let retryError as StoreError {
+                if case .failureType(let type, _) = retryError, type == "licence-session-expired" {
+                    throw StoreError.failureType("purchase", "Apple rejected the purchase session after successful sign-in")
                 }
-                // STDQ is the normal pricing parameter; GAME is the Apple Arcade
-                // one ipatool falls back to when the item reports as temporarily
-                // unavailable.
-                if reply.failure == "2059" {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    reply = try await sendBuy(shape: shape, pricing: "GAME",
-                                              appId: appId, guid: guid, account: account)
-                }
-            } catch {
-                // A request that never left says nothing about the shape.
-                AppLog.warn("buyProduct " + shape.label + " could not be sent: "
-                            + error.localizedDescription, .download)
-                lastError = error
-                continue nextShape
+                throw retryError
             }
-
-            if reply.failure == "5002" {
-                AppLog.info("licence already present", .download)
-                return
-            }
-            if reply.failure == "2059" {
-                lastError = StoreError.failureType(reply.failure, reply.message)
-                continue nextShape
-            }
-            if !reply.failure.isEmpty {
-                // A refusal that names the credential is about this shape, not
-                // about the item: the account has already been refused with 2002
-                // carrying the passwordToken while the session cookie was
-                // accepted, so the next shape still deserves its turn. 2083 is
-                // the same thing said differently -- MZCommerce.FamilyFreeProduct
-                // AgeCheck, "sign in" -- and it is what the store answers when no
-                // X-Token goes out at all. Every other code is the store's verdict
-                // on the purchase itself.
-                let aboutToken = ["signInRequired", "passwordTokenExpired",
-                                  "deviceVerificationFailed", "2002", "2034", "2042", "2083"]
-                    .contains(reply.failure)
-                    || reply.message.lowercased().contains("password")
-
-                AppLog.error("buyProduct " + shape.label + " failed: "
-                             + reply.failure + " " + reply.message, .download)
-
-                if !aboutToken {
-                    throw Self.licenceFailure(reply.failure, reply.message)
-                }
-
-                let mapped = Self.licenceFailure(reply.failure, reply.message)
-                if Self.sessionExpiredCodes.contains(reply.failure) {
-                    sessionExpired = mapped
-                }
-                lastError = mapped
-                continue nextShape
-            }
-
-            if reply.status != 200 {
-                lastError = StoreError.httpError(reply.status, "purchase not confirmed by " + shape.label)
-                continue nextShape
-            }
-
-            // purchaseWithParams requires jingleDocType == "purchaseSuccess" and
-            // status == 0, and treats anything else as a failure. An earlier check
-            // here accepted an empty docType, so a 200 carrying
-            // MZCommerce.SystemError and "Unable to process your request" was
-            // reported as "licence granted" -- and the download then retried
-            // against a licence that had never been issued.
-            if reply.purchaseConfirmed {
-                AppLog.info("licence granted via " + shape.label, .download)
-                return
-            }
-
-            let detail = reply.message.isEmpty ? "no purchaseSuccess in the response"
-                                              : reply.message
-            AppLog.error("buyProduct " + shape.label + " did not confirm the purchase: "
-                         + detail, .download)
-            lastError = StoreError.failureType("purchase", detail)
         }
-
-        if let sessionExpired {
-            throw sessionExpired
-        }
-
-        throw lastError ?? StoreError.failureType("purchase", "no purchase response")
     }
 
-    /// Sends the reference purchase envelope or a cookie-backed fallback.
-    private func sendBuy(shape: LicenceShape,
-                         pricing: String,
-                         appId: String,
-                         guid: String,
-                         account: Account) async throws -> LicenceReply {
-        let request = try shape.request(appID: appId, guid: guid, dsid: account.dsid,
-                                        storefront: account.storefront, pricing: pricing,
-                                        userAgent: Self.downloadUserAgent)
-
-        let (data, response) = try await sendUnsigned(request)
-        let status = response.statusCode
-        AppLog.info("buyProduct " + shape.label + " " + pricing + " -> HTTP "
-                    + String(status) + ", " + String(data.count) + " bytes, token "
-                    + String(shape.token.count) + " chars", .download)
-        if !data.isEmpty {
-            AppLog.info("buyProduct " + shape.label + " " + pricing + " -> "
-                        + Self.responseDetail(from: data), .download)
+    /// The native purchase encoder supplies the authenticated-buy context.
+    /// One request uses the passwordToken from this account's native login.
+    private func purchaseLicence(appId: String,
+                                 guid: String,
+                                 account: Account,
+                                 bag: StoreBag,
+                                 signer: SAPSigner) async throws {
+        var reply = try await sendNativeBuy(appId: appId, guid: guid, account: account,
+                                             bag: bag, signer: signer, pricing: "STDQ")
+        if Self.transientGatewayStatus.contains(reply.status) {
+            AppLog.warn("native buyProduct HTTP " + String(reply.status) + "; retrying once", .download)
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            reply = try await sendNativeBuy(appId: appId, guid: guid, account: account,
+                                            bag: bag, signer: signer, pricing: "STDQ")
         }
-
-        return LicenceReply(status: status, data: data)
+        if reply.failure == "2059" {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            reply = try await sendNativeBuy(appId: appId, guid: guid, account: account,
+                                            bag: bag, signer: signer, pricing: "GAME")
+        }
+        if reply.status == 200 && reply.failure == "5002" {
+            AppLog.info("licence already present", .download)
+            return
+        }
+        if !reply.failure.isEmpty {
+            throw Self.licenceFailure(reply.failure, reply.message)
+        }
+        guard reply.purchaseConfirmed else {
+            let detail = reply.message.isEmpty ? "no purchaseSuccess in the response" : reply.message
+            throw StoreError.httpError(reply.status, detail)
+        }
+        AppLog.info("licence granted via AMSPurchaseRequestEncoder", .download)
     }
 
     /// The four things the store reports through one field, named apart: sign in
@@ -1504,24 +1404,6 @@ final class AppStoreClient {
         }
 
         return StoreError.failureType(failure, message)
-    }
-
-    /// Keep the native passwordToken on the reference purchase endpoint. The
-    /// previous matrix only sent it to MZBuy, which answered SystemError, while
-    /// the reference endpoint only received the frontend cookie (2002).
-    private func licenceShapes(account: Account, bag: StoreBag) -> [LicenceShape] {
-        let podHost = (account.pod.isEmpty ? "" : "p" + account.pod + "-") + "buy.itunes.apple.com"
-        let bagPath = Self.moved(bag.buyProduct
-            ?? "https://buy.itunes.apple.com/WebObjects/MZBuy.woa/wa/buyProduct", onto: podHost)
-        let referencePath = Self.moved("/WebObjects/MZFinance.woa/wa/buyProduct", onto: podHost)
-        guard let reference = try? Self.trustedEndpoint(referencePath),
-              let bagURL = try? Self.trustedEndpoint(bagPath) else { return [] }
-        let frontend = capturedCookieValues["mz_at0_fr-" + account.dsid]
-            ?? capturedCookieValues["mz_at0_fr"] ?? ""
-        return LicenceRequestPlan.shapes(reference: reference, bag: bagURL,
-                                         passwordToken: account.passwordToken,
-                                         sessionToken: account.sessionToken,
-                                         frontendToken: frontend, cookie: capturedCookieHeader)
     }
 
     /// The `ent/download` round trip, acquring a licence first if Apple says
@@ -1611,6 +1493,7 @@ final class AppStoreClient {
                                      signer: SAPSigner,
                                      acquiredLicence: Bool,
                                      purpose: RequestPurpose) async throws -> [String: Any] {
+        var account = account
         var acquiredLicence = acquiredLicence
         var resumedBuy = false
         var discardedBlob = false
@@ -1631,7 +1514,7 @@ final class AppStoreClient {
                 if type == "9610", !acquiredLicence {
                     acquiredLicence = true
                     AppLog.info("download asked for a licence; acquiring one", .download)
-                    try await acquireLicense(appId: appId, guid: guid, account: account,
+                    account = try await acquireLicense(appId: appId, guid: guid, account: account,
                                              bag: bag, signer: signer)
 
                     continue
@@ -1646,7 +1529,7 @@ final class AppStoreClient {
                     resumedBuy = true
                     AppLog.info("download answered 2042; performing the buy the "
                                 + "dialog asked for and retrying", .download)
-                    try await acquireLicense(appId: appId, guid: guid, account: account,
+                    account = try await acquireLicense(appId: appId, guid: guid, account: account,
                                              bag: bag, signer: signer)
 
                     continue

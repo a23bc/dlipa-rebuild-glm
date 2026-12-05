@@ -31,6 +31,12 @@ The workflow builds with `CODE_SIGNING_ALLOWED=NO` and then seals the executable
 
 TrollStore installs that bundle as it stands, entitlements included. A tool that re-signs with an Apple ID replaces the set with whatever the profile allows, and the app has not been tested under the resulting memory and debugging limits. The supported installation instructions therefore distinguish TrollStore device evidence from the unverified AltStore and Sideloadly environments.
 
+## Native licence acquisition
+
+Free purchases go through the existing AMSPurchaseRequestEncoder with the native sign-in client version and the account's passwordToken. Swift passes the account and bag instead of serializing its own purchase plist. The encoder supplies authenticated-buy context and client headers. One resident guest is reused; purchase does not open the download guest before kbsync generation. Server responses remain authoritative, and an earlier response cannot confirm a later failed request.
+
+The encoder regression uses a recorder transport and fixture credentials. To run it with pinned local assets, set DSH_SAP_ASSET_DIR and run go test ./internal/store/emulator -run TestPurchaseNativeEncodingOffline -count=1 -timeout 180s from sapbridge. It never submits a real purchase. The ordinary Go suite covers the bridge input, price restrictions, endpoint validation and compressed failure preservation without needing assets.
+
 ## Candidate acceptance
 
 Use [the candidate checklist](release-candidate.md) to bind device results to the exact commit, BuildID and IPA checksum. A successful workflow or package inspection is build evidence; device acceptance remains separate. Keep `release_tag` empty when building a candidate for testing.

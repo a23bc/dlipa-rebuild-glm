@@ -34,6 +34,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (nullable NSData *)generateKBSync:(NSString *)dsid error:(NSError **)error;
 - (nullable NSString *)entDownload:(nullable NSString *)dsid token:(nullable NSString *)token storefront:(nullable NSString *)storefront endpoint:(nullable NSString *)endpoint cookieHeader:(nullable NSString *)cookieHeader appID:(long long)appID externalVersionID:(nullable NSString *)externalVersionID purpose:(nullable NSString *)purpose anisetteState:(nullable NSString *)anisetteState error:(NSError **)error;
 - (nullable NSString *)authenticateOnce:(NSString *)inputJSON error:(NSError **)error;
+- (nullable NSString *)purchaseOnce:(NSString *)inputJSON error:(NSError **)error;
 - (nullable NSString *)prepareVersionRequest:(NSString *)inputJSON error:(NSError **)error;
 - (BOOL)hasStoreRuntime;
 - (BOOL)closeStoreRuntime:(NSError **)error;

@@ -22,6 +22,8 @@ struct StoreBag {
     /// it beats assembling a host from the pod id: the assembled one answered
     /// 400 with an empty body.
     var buyProduct: String?
+    /// JSON-compatible bag values consumed by the native purchase encoder.
+    var purchaseValues: [String: Any] = [:]
 
     var hasSAPConfiguration: Bool {
         guard let setup = signSapSetup, let cert = signSapSetupCert else { return false }
@@ -112,6 +114,7 @@ struct StoreBag {
         let bagDict = (bag["urlBag"] as? [String: Any]) ?? bag
 
         var result = StoreBag()
+        result.purchaseValues = bagDict.filter { JSONSerialization.isValidJSONObject([$0.key: $0.value]) }
         result.authenticateAccount = lookup(bag, bagDict, "authenticateAccount")
         result.signSapSetup = lookup(bag, bagDict, "sign-sap-setup")
         result.signSapSetupCert = lookup(bag, bagDict, "sign-sap-setup-cert")

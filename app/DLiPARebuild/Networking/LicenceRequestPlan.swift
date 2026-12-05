@@ -1,7 +1,6 @@
 import Foundation
 
-/// Credentials are tried on the purchase endpoint independently of the bag URL.
-/// A frontend cookie is not interchangeable with the native passwordToken.
+/// Wire contract for native free-licence acquisition and strict confirmation.
 enum LicenceRequestPlan {
     struct Reply {
         let status: Int
@@ -14,7 +13,7 @@ enum LicenceRequestPlan {
             let plist = (try? PropertyListSerialization.propertyList(
                 from: data, options: [], format: nil)) as? [String: Any] ?? [:]
             self.status = status
-            failure = plist["failureType"] as? String ?? ""
+            failure = plist["failureType"] as? String ?? (plist["failureType"] as? NSNumber)?.stringValue ?? ""
             message = plist["customerMessage"] as? String ?? ""
             docType = plist["jingleDocType"] as? String ?? ""
             jingleStatus = plist["status"] as? Int
@@ -25,60 +24,36 @@ enum LicenceRequestPlan {
         }
     }
 
-    struct Shape {
-        let label: String
-        let url: URL
-        let token: String
-        let cookie: String
-
-        func request(appID: String, guid: String, dsid: String, storefront: String,
-                     pricing: String, userAgent: String) throws -> URLRequest {
-            var request = URLRequest(url: url)
-            request.httpMethod = "POST"
-            request.setValue("application/x-apple-plist", forHTTPHeaderField: "Content-Type")
-            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-            request.setValue(dsid, forHTTPHeaderField: "iCloud-DSID")
-            request.setValue(dsid, forHTTPHeaderField: "X-Dsid")
-            request.setValue(storefront, forHTTPHeaderField: "X-Apple-Store-Front")
-            request.setValue(token, forHTTPHeaderField: "X-Token")
-            if !cookie.isEmpty { request.setValue(cookie, forHTTPHeaderField: "Cookie") }
-            let payload: [String: Any] = [
-                "appExtVrsId": "0",
-                "hasAskedToFulfillPreorder": "true",
-                "buyWithoutAuthorization": "true",
-                "hasDoneAgeCheck": "true",
-                "guid": guid,
-                "needDiv": "0",
-                "origPage": "Software-" + appID,
-                "origPageLocation": "Buy",
-                "price": "0",
-                "pricingParameters": pricing,
-                "productType": "C",
-                "salableAdamId": Int64(appID) ?? 0,
-            ]
-            request.httpBody = try PropertyListSerialization.data(fromPropertyList: payload, format: .xml, options: 0)
-            return request
+    /// The bridge builds the purchase plist. This envelope only transports the
+    /// native account and the current bag; it contains no hand-built HTTP body.
+    static func input(endpoint: URL, appID: String, guid: String, dsid: String,
+                      passwordToken: String, storefront: String, cookie: String,
+                      pricing: String, bag: [String: Any]) throws -> String {
+        guard let identifier = Int64(appID), identifier > 0 else {
+            throw NSError(domain: "LicenceRequestPlan", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "invalid app identifier",
+            ])
         }
+        let input: [String: Any] = [
+            "endpoint": endpoint.absoluteString, "appID": identifier, "guid": guid,
+            "dsid": dsid, "token": passwordToken, "storefront": storefront,
+            "cookie": cookie, "pricingParameters": pricing, "bag": bag,
+        ]
+        return String(decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
     }
 
-    static func shapes(reference: URL, bag: URL, passwordToken: String, sessionToken: String,
-                       frontendToken: String, cookie: String) -> [Shape] {
-        // First reproduce upstream's request, including its cookie-free envelope.
-        // Cookie-based fallbacks retain the credential that older sessions accepted.
-        let candidates = [
-            Shape(label: "reference/passwordToken", url: reference, token: passwordToken, cookie: ""),
-            Shape(label: "reference/passwordToken+cookies", url: reference, token: passwordToken, cookie: cookie),
-            Shape(label: "reference/mzAt0Fr", url: reference, token: frontendToken, cookie: cookie),
-            Shape(label: "reference/sessionToken", url: reference, token: sessionToken, cookie: cookie),
-            Shape(label: "bag/passwordToken", url: bag, token: passwordToken, cookie: cookie),
-            Shape(label: "bag/mzAt0Fr", url: bag, token: frontendToken, cookie: cookie),
-            Shape(label: "bag/sessionToken", url: bag, token: sessionToken, cookie: cookie),
-        ]
-        var seen: Set<String> = []
-        return candidates.filter { shape in
-            !shape.token.isEmpty && seen.insert(
-                shape.url.absoluteString + "\u{0}" + shape.token + "\u{0}" + shape.cookie
-            ).inserted
+    struct Answer: Decodable {
+        let status: Int
+        let headers: [String: [String]]
+        let bodyBase64: String
+        let url: String
+
+        func header(_ name: String) -> String? {
+            headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value.first
+        }
+
+        var setCookie: [String] {
+            headers.filter { $0.key.caseInsensitiveCompare("Set-Cookie") == .orderedSame }.flatMap(\.value)
         }
     }
 }

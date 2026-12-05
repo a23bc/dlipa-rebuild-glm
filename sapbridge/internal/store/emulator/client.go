@@ -53,11 +53,12 @@ func (r *Runtime) Execute(input Request) (response *http.Response, err error) {
 	// the first run's failure -- the diagnostic then blames a request that
 	// never went out. fault carries a recovered bridge panic the same way.
 	//
-	// lastResponse is deliberately left alone: it is handed to the caller, and
-	// closing it here would pull the body out from under a streamed read.
+	// A framework error before the next HTTP send must not return the previous
+	// request's success. Drop our reference without closing the caller's stream.
 	r.transportError = nil
 	r.fault = nil
 	r.pending = nil
+	r.lastResponse = nil
 
 	if input.Transport == nil {
 		return nil, errors.New("store transport is not configured")

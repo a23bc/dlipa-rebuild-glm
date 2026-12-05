@@ -41,23 +41,26 @@ private struct VersionWorkflowTests {
     }
 
     private static func licenceEnvelope() throws {
-        let reference = URL(string: "https://p22-buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/buyProduct")!
-        let bag = URL(string: "https://p22-buy.itunes.apple.com/WebObjects/MZBuy.woa/wa/buyProduct")!
-        let shapes = LicenceRequestPlan.shapes(reference: reference, bag: bag, passwordToken: "native",
-                                               sessionToken: "session", frontendToken: "frontend", cookie: "jar=fixture")
-        let first = try shapes[0].request(appID: "6738967378", guid: "AABBCCDDEEFF", dsid: "123",
-                                          storefront: "143480-2,34", pricing: "STDQ", userAgent: "fixture")
-        try expect(first.url == reference, "native token must reach the reference endpoint first")
-        try expect(first.value(forHTTPHeaderField: "X-Token") == "native", "wrong purchase credential")
-        try expect(first.value(forHTTPHeaderField: "Cookie") == nil, "upstream envelope must not inherit stale cookies")
-        try expect(first.value(forHTTPHeaderField: "X-Apple-ActionSignature") == nil, "purchase must remain unsigned")
-        let plist = try PropertyListSerialization.propertyList(from: first.httpBody!, options: [], format: nil) as! [String: Any]
-        try expect(plist["salableAdamId"] as? Int64 == 6_738_967_378, "app ID was truncated to 32 bits")
-        try expect(plist["price"] as? String == "0" && plist["pricingParameters"] as? String == "STDQ", "free price changed")
-        try expect(shapes.contains { $0.url == reference && $0.token == "session" }, "missing reference session fallback")
-        let duplicate = LicenceRequestPlan.shapes(reference: reference, bag: reference, passwordToken: "same",
-                                                  sessionToken: "same", frontendToken: "same", cookie: "jar=fixture")
-        try expect(duplicate.count == 2, "duplicate credentials must not repeat requests")
+        let endpoint = URL(string: "https://p22-buy.itunes.apple.com/WebObjects/MZFinance.woa/wa/buyProduct")!
+        let input = try LicenceRequestPlan.input(endpoint: endpoint, appID: "6738967378", guid: "AABBCCDDEEFF",
+                                                 dsid: "123", passwordToken: "native", storefront: "143480-2,34",
+                                                 cookie: "jar=fixture", pricing: "STDQ", bag: ["buyProduct": "fixture"])
+        let json = try JSONSerialization.jsonObject(with: Data(input.utf8)) as! [String: Any]
+        try expect(json["appID"] as? Int64 == 6_738_967_378, "app ID was truncated across the bridge")
+        try expect(json["token"] as? String == "native", "native purchase credential was replaced")
+        try expect(json["cookie"] as? String == "jar=fixture", "account cookie did not reach the native session")
+        try expect(json["endpoint"] as? String == endpoint.absoluteString, "wrong purchase endpoint")
+        try expect(json["body"] == nil && json["headers"] == nil, "Swift must not replace the native encoder")
+        do {
+            _ = try LicenceRequestPlan.input(endpoint: endpoint, appID: "invalid", guid: "AABBCCDDEEFF", dsid: "123",
+                                              passwordToken: "native", storefront: "143480-2,34", cookie: "",
+                                              pricing: "STDQ", bag: [:])
+            throw TestFailure(description: "invalid product became app ID zero")
+        } catch let error as NSError where error.domain == "LicenceRequestPlan" { }
+        let answer = try JSONDecoder().decode(LicenceRequestPlan.Answer.self, from: Data(
+            #"{"status":200,"url":"https://buy.itunes.apple.com","bodyBase64":"","headers":{"set-cookie":["one=1","two=2"],"LOCATION":["/next"]}}"#.utf8))
+        try expect(answer.setCookie == ["one=1", "two=2"], "native cookies were joined and lost")
+        try expect(answer.header("Location") == "/next", "native header lookup became case sensitive")
     }
 
     private static func metadataIdentity() throws {
