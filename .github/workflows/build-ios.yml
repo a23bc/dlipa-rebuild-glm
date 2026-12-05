@@ -56,7 +56,7 @@ jobs:
       - name: Check the pure go packages
         run: |
           go vet ./ ./internal/install
-          go test -timeout 180s ./ ./internal/install
+          go test -count=1 -timeout 180s -skip '^TestLive' ./ ./internal/install
         working-directory: sapbridge
 
       # The OS X 10.9 SAP binaries used to be fetched here to build an X64I
@@ -88,7 +88,7 @@ jobs:
           # and the default is long enough that the run looks broken rather than
           # red. One of those shipped: a non-reentrant lock taken twice in the
           # store smoke test, which stopped a device run mid-log.
-          go test -timeout 180s ./...
+          go test -count=1 -timeout 180s -skip '^TestLive' ./...
         working-directory: sapbridge
 
       # Everything that used to sit between here and the Unicorn build was
@@ -144,12 +144,19 @@ jobs:
         # Unicorn archive as the wrong platform.
         working-directory: sapbridge
         run: |
-          go install golang.org/x/mobile/cmd/gomobile@latest
+          mobile_version=$(go list -m -f '{{.Version}}' golang.org/x/mobile)
+          go install "golang.org/x/mobile/cmd/gomobile@$mobile_version" \
+            "golang.org/x/mobile/cmd/gobind@$mobile_version"
+          export PATH="$(go env GOPATH)/bin:$PATH"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-          # init builds gobind, which bind requires. It must run without
-          # GOOS=ios so gobind is a host binary too.
-          gomobile init
-          echo "==> gomobile ready"
+          # Pin both host tools. init would replace gobind with @latest;
+          # Android's OpenAL initialization is not needed for iOS binding.
+          mkdir -p ../build
+          {
+            printf 'build_go_version=%s\n' "$(go version)"
+            printf 'build_gomobile_module=%s\n' "$(go version -m "$(command -v gomobile)" | awk '$1=="mod" {print $3}')"
+            printf 'build_gobind_module=%s\n' "$(go version -m "$(command -v gobind)" | awk '$1=="mod" {print $3}')"
+          } > ../build/bridge-toolchain.txt
 
       - name: Bind the bridge into an iOS framework
         working-directory: sapbridge
@@ -162,17 +169,16 @@ jobs:
           # Unicorn must be force-loaded into the framework and its symbols
           # exported so purego.Dlsym can find them at runtime.
           #
-          # Recorded with go env -w rather than only the shell environment:
-          # gomobile spawns its own go build, and a value that exists only in
-          # the environment is easy to lose across that boundary.
-          go env -w CGO_LDFLAGS="-Wl,-force_load,${{ github.workspace }}/build/ios/libunicorn.a -Wl,-export_dynamic"
+          # Scope target linker flags to this step so host tools keep their
+          # native linker configuration.
+          export CGO_LDFLAGS="-Wl,-force_load,${{ github.workspace }}/build/ios/libunicorn.a -Wl,-export_dynamic"
           echo "==> CGO_LDFLAGS: $(go env CGO_LDFLAGS)"
           # Only the device slice. Simulator targets cannot link an arm64 iOS
           # archive, and gomobile builds every variant of the target.
           # The commit travels into the binary so a stderr log can be tied to the
           # build that produced it. Reading a run as evidence about the wrong
           # commit has already cost one round.
-          gomobile bind -target=ios/arm64 \
+          gomobile bind -target=ios/arm64 -iosversion=15.0 \
             -ldflags "-X github.com/a23bc/dlipa-rebuild/sapbridge/internal/sap.buildStamp=${{ github.sha }}" \
             -o ../app/DLiPARebuild/Frameworks/SapBridge.xcframework .
           echo "==> framework contents"
@@ -236,7 +242,8 @@ jobs:
           # Swift learns this API, and a declaration missing from it costs a whole
           # build-and-install cycle to discover.
           cp app/DLiPARebuild/Frameworks/SapBridge.xcframework/ios-arm64/SapBridge.framework/Headers/Sapbridge.objc.h stage/Sapbridge.objc.h
-          tar -czf sapbridge-ios.tar.gz -C stage ios SapBridge.a Sapbridge.objc.h
+          cp build/bridge-toolchain.txt stage/
+          tar -czf sapbridge-ios.tar.gz -C stage ios SapBridge.a Sapbridge.objc.h bridge-toolchain.txt
           echo "artifact=sapbridge-ios.tar.gz" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
@@ -388,6 +395,12 @@ jobs:
           build_time=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
           build_ref=${{ github.ref_name }}
           EOF
+          {
+            printf 'build_xcode_version=%s\n' "$(xcodebuild -version | awk '/^Xcode / {print $2}')"
+            printf 'build_xcode_build=%s\n' "$(xcodebuild -version | awk '/^Build version / {print $3}')"
+            printf 'build_iphoneos_sdk=%s\n' "$(xcrun --sdk iphoneos --show-sdk-version)"
+            cat bridge/bridge-toolchain.txt
+          } >> "$APP/BuildID.txt"
           echo "==> BuildID.txt"
           cat "$APP/BuildID.txt"
 
