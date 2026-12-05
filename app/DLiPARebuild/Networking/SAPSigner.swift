@@ -112,7 +112,7 @@ final class SAPSigner {
             ])
         }
         self.bridge = signer
-        AppLog.info("SAP signer ready via the arm64 bridge, hardware " + hardware.guid, .sap)
+        AppLog.info("SAP signer ready via the arm64 bridge", .sap)
     }
 
     /// Opens the session without blocking the caller.
