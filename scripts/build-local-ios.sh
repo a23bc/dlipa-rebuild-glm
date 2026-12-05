@@ -72,8 +72,11 @@ checks() {
     swiftlint lint --quiet --config .swiftlint.yml --reporter xcode app probeapp
     # Live tests contact Apple and need separately staged assets. Toolchain
     # checks must not silently become authentication or signing experiments.
-    (cd sapbridge && env -u GOOS -u GOARCH -u CGO_LDFLAGS go vet ./ ./internal/...)
-    (cd sapbridge && env -u GOOS -u GOARCH -u CGO_LDFLAGS go test -count=1 -timeout 300s -skip '^TestLive' ./ ./internal/...)
+    (cd sapbridge && env -u GOOS -u GOARCH -u CGO_LDFLAGS go vet ./...)
+    # Linux-only probe commands are invisible to native macOS checks. Analyze
+    # them without executing a probe or making account requests.
+    (cd sapbridge && env -u GOOS -u GOARCH -u CGO_LDFLAGS GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go vet ./...)
+    (cd sapbridge && env -u GOOS -u GOARCH -u CGO_LDFLAGS go test -count=1 -timeout 300s -skip '^TestLive' ./...)
     printf 'chore(toolchain): verify local hooks\n' | npx --no-install commitlint
 }
 

@@ -58,7 +58,7 @@ bash scripts/build-local-ios.sh check
 bash scripts/build-local-ios.sh build
 ```
 
-`check` 不遍历 `sapbridge/cmd` 的本地实验程序，不运行 `TestLive*`，不对 Apple 账号发起探测，也不会下载或打包 Apple SAP 二进制。它不能替代完整 iOS 编译或 iPhone 真机验证。
+`check` 对全部 Go 包执行本机 vet / 非联网测试，并额外用 Linux/amd64 目标执行 vet，覆盖 macOS 会忽略的 Linux 探测程序。它只编译检查这些命令，不运行探测程序或 TestLive 测试，不对 Apple 账号发起请求，也不会下载或打包 Apple SAP 二进制。它不能替代完整 iOS 编译或 iPhone 真机验证。
 
 部分旧脚本带 CRLF。入口在 `scripts/` 下建立短暂 LF 副本，执行后只删除该副本；原工作文件保持不变。SwiftLint 使用显式 SourceKit 工具链路径，避免 Command Line Tools 自动定位被跳过。
 
