@@ -32,6 +32,7 @@ private struct VersionWorkflowTests {
         try cacheMigration()
         try persistentTitles()
         try await viewportScheduling()
+        try await prefetchScheduling()
         try await cancellationAndDismissal()
         print("Swift workflow regression checks passed")
     }
@@ -151,5 +152,18 @@ private struct VersionWorkflowTests {
         lookup.finish("one", title: "1.0")
         for _ in 0..<20 { await Task.yield() }
         try expect(lookup.started == ["one"] && resolver.titles.isEmpty, "dismissal left background work")
+    }
+
+    @MainActor
+    private static func prefetchScheduling() async throws {
+        let lookup = ControlledLookup()
+        let resolver = VersionResolver(delay: 0) { await lookup.resolve($0) }
+        resolver.updateVisible(["visible1", "visible2"], prefetch: ["ahead"])
+        try await eventually("visible rows did not start before prefetch") { lookup.started.count == 2 }
+        try expect(lookup.started == ["visible1", "visible2"], "prefetch outranked a visible row")
+        lookup.finish("visible1", title: "1.0")
+        try await eventually("prefetch did not use an idle slot") { lookup.started.contains("ahead") }
+        try expect(lookup.started == ["visible1", "visible2", "ahead"], "prefetch order changed")
+        resolver.stop()
     }
 }

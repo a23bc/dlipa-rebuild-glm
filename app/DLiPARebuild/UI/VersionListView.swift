@@ -70,7 +70,6 @@ struct VersionListView: View {
                         Color.clear.preference(key: VersionRowFrames.self,
                                                value: [identifier: row.frame(in: .named("versionViewport"))])
                     })
-                    .onDisappear { resolver.removeVisible(identifier) }
                 }
             }
             .coordinateSpace(name: "versionViewport")
@@ -78,11 +77,32 @@ struct VersionListView: View {
                 // List preloads cells outside the screen. Geometry, rather than
                 // onAppear, decides which rows should spend a request slot.
                 let bounds = CGRect(origin: .zero, size: viewport.size)
-                let visible = frames.filter { $0.value.intersects(bounds) && $0.value.height > 0 }
-                    .sorted { $0.value.minY < $1.value.minY }.map(\.key)
-                resolver.updateVisible(visible)
+                let ordered = frames.filter { $0.value.height > 0 }
+                    .sorted { $0.value.minY < $1.value.minY }
+                let visible = ordered.filter { $0.value.intersects(bounds) }.map(\.key)
+                let visibleIDs = Set(visible)
+                let prefetch: [String]
+                if visible.isEmpty {
+                    prefetch = []
+                } else {
+                    let candidates = ordered.filter { row in
+                        !visibleIDs.contains(row.key)
+                            && (row.value.minY >= bounds.maxY || row.value.maxY <= bounds.minY)
+                    }
+                    prefetch = candidates.min { left, right in
+                        distanceToViewport(left.value, bounds: bounds)
+                            < distanceToViewport(right.value, bounds: bounds)
+                    }.map { [$0.key] } ?? []
+                }
+                resolver.updateVisible(visible, prefetch: prefetch)
             }
         }
+    }
+
+    private func distanceToViewport(_ frame: CGRect, bounds: CGRect) -> CGFloat {
+        if frame.maxY < bounds.minY { return bounds.minY - frame.maxY }
+        if frame.minY > bounds.maxY { return frame.minY - bounds.maxY }
+        return 0
     }
 
     private func ordered(_ list: AppStoreClient.VersionList) -> [String] {
